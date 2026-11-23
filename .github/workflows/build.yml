@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q vybe-configured.zip
+      - name: Fix Post button
+        run: |
+          sed -i 's/loading={busy} style={{ flex: 1 }} \/>/loading={busy} \/>/' vybe-main/src/app/post.tsx
       - uses: actions/setup-node@v4
         with:
           node-version: 22
