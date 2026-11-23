@@ -18,7 +18,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: npm ci
+      - run: npm install --legacy-peer-deps
         working-directory: vybe-main
       - run: npx expo prebuild --platform android --no-install
         working-directory: vybe-main
