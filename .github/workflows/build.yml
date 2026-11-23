@@ -1,8 +1,6 @@
 name: Build Android APK
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 jobs:
   build:
@@ -12,19 +10,21 @@ jobs:
       EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_zf19csun1t1pKYYNbqvfig_juHeaoJI
     steps:
       - uses: actions/checkout@v4
+      - run: unzip -q vybe-configured.zip
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - run: npm ci
+        working-directory: vybe-main
       - run: npx expo prebuild --platform android --no-install
+        working-directory: vybe-main
       - run: ./gradlew assembleRelease --no-daemon
-        working-directory: android
+        working-directory: vybe-main/android
       - uses: actions/upload-artifact@v4
         with:
           name: vybe-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: vybe-main/android/app/build/outputs/apk/release/*.apk
