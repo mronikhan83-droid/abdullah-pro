@@ -1,0 +1,77 @@
+@import "tailwindcss";
+@import 'uniwind';
+/* ─── UniWind theme variants ─────────────────────────────────────
+   VYBE design tokens: the dark theme below matches src/lib/theme.ts
+   (bg #0B0B10, surface #15151C, primary violet #8B5CF6, lime #C6F432,
+   like #FF3B5C) so Gluestack utilities (bg-primary, bg-card,
+   text-foreground, border-border, …) render in VYBE colours.
+   The app is dark-only; GluestackUIProvider runs with mode="dark". */
+@layer theme {
+  :root {
+    @variant light {
+      --primary: 139 92 246;
+      --primary-foreground: 255 255 255;
+      --card: 255 255 255;
+      --secondary: 245 245 245;
+      --secondary-foreground: 23 23 23;
+      --background: 255 255 255;
+      --popover: 255 255 255;
+      --popover-foreground: 10 10 10;
+      --muted: 245 245 245;
+      --muted-foreground: 115 115 115;
+      --destructive: 255 77 109;
+      --foreground: 10 10 10;
+      --border: 229 229 229;
+      --input: 229 229 229;
+      --ring: 139 92 246;
+      --accent: 247 247 247;
+      --accent-foreground: 52 52 52;
+    }
+
+    @variant dark {
+      --primary: 139 92 246;
+      --primary-foreground: 255 255 255;
+      --card: 21 21 28;
+      --secondary: 30 30 39;
+      --secondary-foreground: 255 255 255;
+      --background: 11 11 16;
+      --popover: 21 21 28;
+      --popover-foreground: 255 255 255;
+      --muted: 30 30 39;
+      --muted-foreground: 154 154 168;
+      --destructive: 255 77 109;
+      --foreground: 255 255 255;
+      --border: 38 38 48;
+      --input: 38 38 48;
+      --accent: 30 30 39;
+      --accent-foreground: 255 255 255;
+      --ring: 139 92 246;
+    }
+  }
+}
+
+/* ─── Tailwind v4 color mappings ───────────────────────────────── */
+@theme inline {
+  --color-primary: rgb(var(--primary));
+  --color-primary-foreground: rgb(var(--primary-foreground));
+  --color-card: rgb(var(--card));
+  --color-secondary: rgb(var(--secondary));
+  --color-secondary-foreground: rgb(var(--secondary-foreground));
+  --color-background: rgb(var(--background));
+  --color-popover: rgb(var(--popover));
+  --color-popover-foreground: rgb(var(--popover-foreground));
+  --color-muted: rgb(var(--muted));
+  --color-muted-foreground: rgb(var(--muted-foreground));
+  --color-destructive: rgb(var(--destructive));
+  --color-foreground: rgb(var(--foreground));
+  --color-border: rgb(var(--border));
+  --color-input: rgb(var(--input));
+  --color-ring: rgb(var(--ring));
+  --color-accent: rgb(var(--accent));
+  --color-accent-foreground: rgb(var(--accent-foreground));
+  /* VYBE accents */
+  --color-lime: #c6f432;
+  --color-like: #ff3b5c;
+  --color-violet-deep: #6d28d9;
+  --color-pink-glow: #ec4899;
+}
