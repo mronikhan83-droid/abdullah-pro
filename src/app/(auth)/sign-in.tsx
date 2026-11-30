@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuroraBackground, HeroArt } from '@/components/Graphics';
 import { Button, Field } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { isDemo, signIn, signUp as signUpWithEmail } from '@/lib/api';
 import { colors } from '@/lib/theme';
 
@@ -36,7 +37,7 @@ export default function AuthScreen() {
         await signIn(email.trim(), password);
       }
     } catch (e) {
-      Alert.alert(signUp ? 'Sign up failed' : 'Sign in failed', e instanceof Error ? e.message : String(e));
+      Alert.alert(signUp ? 'Sign up failed' : 'Sign in failed', errorMessage(e));
     } finally {
       setBusy(false);
     }

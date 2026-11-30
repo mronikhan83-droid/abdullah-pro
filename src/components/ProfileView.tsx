@@ -8,6 +8,7 @@ import { GradientHeaderBand, IllustratedEmptyState } from '@/components/Graphics
 import { VideoGrid } from '@/components/VideoGrid';
 import { Avatar, Button, IconButton } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { fetchFeed, fetchProfile, hasBlocked, isFollowing, setFollowing, startConversation, unblockUser, type FeedSource } from '@/lib/api';
 import { emit, on } from '@/lib/events';
 import { compact } from '@/lib/format';
@@ -81,7 +82,7 @@ export function ProfileView({ userId, headerLeft }: Props) {
       const id = await startConversation(userId);
       router.push({ pathname: '/chat/[id]', params: { id } });
     } catch (e) {
-      Alert.alert('Can’t message this account', e instanceof Error ? e.message : String(e));
+      Alert.alert('Can’t message this account', errorMessage(e));
     } finally {
       setOpening(false);
     }
@@ -90,7 +91,7 @@ export function ProfileView({ userId, headerLeft }: Props) {
   const unblock = () =>
     unblockUser(userId)
       .then(() => load())
-      .catch((e) => Alert.alert('Couldn’t unblock', e instanceof Error ? e.message : String(e)));
+      .catch((e) => Alert.alert('Couldn’t unblock', errorMessage(e)));
 
   const openMenu = () => {
     if (!profile) return;

@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar, Button, Header, IconButton } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { updateProfile, uploadAvatar } from '@/lib/api';
 import { colors, radius } from '@/lib/theme';
 import { useAuth } from '@/providers/AuthProvider';
@@ -34,7 +35,7 @@ export default function EditProfileScreen() {
       await refreshProfile();
       router.back();
     } catch (e) {
-      Alert.alert('Couldn’t save', e instanceof Error ? e.message : String(e));
+      Alert.alert('Couldn’t save', errorMessage(e));
     } finally {
       setSaving(false);
     }

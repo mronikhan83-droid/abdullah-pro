@@ -9,6 +9,7 @@ import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResp
 
 import { Avatar, type IconName } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { deleteVideo, registerView, setFollowing, setLiked, setSaved } from '@/lib/api';
 import { emit } from '@/lib/events';
 import { compact, tokenizeCaption } from '@/lib/format';
@@ -114,7 +115,7 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
         onPress: () =>
           deleteVideo(video.id)
             .then(() => emit('videoDeleted', { videoId: video.id }))
-            .catch((e) => Alert.alert('Couldn’t delete', e instanceof Error ? e.message : String(e))),
+            .catch((e) => Alert.alert('Couldn’t delete', errorMessage(e))),
       },
     ]);
 

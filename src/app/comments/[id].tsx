@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { IllustratedEmptyState } from '@/components/Graphics';
 import { Avatar, IconButton } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { addComment, deleteComment, fetchComments, fetchReplies, fetchVideo, setCommentLiked } from '@/lib/api';
 import { emit } from '@/lib/events';
 import { compact, timeAgo } from '@/lib/format';
@@ -90,7 +91,7 @@ export default function CommentsSheet() {
       setVideo((v) => v && { ...v, comments_count: v.comments_count + 1 });
       emit('commentCount', { videoId: id, delta: 1 });
     } catch (e) {
-      Alert.alert('Couldn’t post comment', e instanceof Error ? e.message : String(e));
+      Alert.alert('Couldn’t post comment', errorMessage(e));
     } finally {
       setSending(false);
     }

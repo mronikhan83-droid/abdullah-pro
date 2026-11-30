@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, Header, IconButton, type IconName } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { publishVideo } from '@/lib/api';
 import { emit } from '@/lib/events';
 import { colors, radius } from '@/lib/theme';
@@ -56,7 +57,7 @@ export default function PostScreen() {
     } catch (e) {
       setStep(null);
       player.play();
-      Alert.alert('Upload failed', e instanceof Error ? e.message : String(e));
+      Alert.alert('Upload failed', errorMessage(e));
     }
   };
 

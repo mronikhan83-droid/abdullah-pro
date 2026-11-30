@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { IllustratedEmptyState } from '@/components/Graphics';
 import { Avatar, Field, Header, IconButton } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { fetchShareTargets, searchProfiles, startConversation } from '@/lib/api';
 import { colors } from '@/lib/theme';
 import type { Profile } from '@/lib/types';
@@ -38,7 +39,7 @@ export default function NewMessageScreen() {
       const id = await startConversation(p.id);
       router.replace({ pathname: '/chat/[id]', params: { id } });
     } catch (e) {
-      Alert.alert('Can’t message this account', e instanceof Error ? e.message : String(e));
+      Alert.alert('Can’t message this account', errorMessage(e));
       setOpening(null);
     }
   };

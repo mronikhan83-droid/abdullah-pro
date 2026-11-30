@@ -7,6 +7,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { Avatar, IconButton } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { errorMessage } from '@/lib/errors';
 import { fetchConversationPeer, fetchMessage, fetchMessages, markConversationRead, sendMessage, subscribeInserts } from '@/lib/api';
 import { emit } from '@/lib/events';
 import { colors, radius } from '@/lib/theme';
@@ -85,7 +86,7 @@ export default function ChatScreen() {
     } catch (e) {
       setMessages((ms) => ms?.filter((m) => m.id !== temp.id) ?? null);
       setText(body);
-      Alert.alert('Message not sent', e instanceof Error ? e.message : String(e));
+      Alert.alert('Message not sent', errorMessage(e));
     }
   };
 
