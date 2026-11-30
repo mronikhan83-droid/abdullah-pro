@@ -2,31 +2,6 @@
 
 A short-video social app (TikTok-style) built with **Expo (React Native)** and **Supabase**.
 
-## Gluestack UI modernisation (branch `gluestack-ui-modern`)
-
-The whole app was restyled with **Gluestack UI v5 (alpha) + UniWind (Tailwind v4)** — same screens, same functions, new look:
-
-- **Shared UI** (`src/components/ui.tsx`) is rebuilt on Gluestack `Button`, `Input`, `Card`, `Badge` and `Avatar`, keeping the exact same exported names and props, so no screen needed a logic change.
-- **Buttons** have a violet → pink gradient, 16px radius and soft shadows; lime stays the accent for primary CTAs. **Inputs** get a violet focus border, **cards** get 20–28px radii.
-- **Theme tokens** in `global.css` match `src/lib/theme.ts` (bg `#0B0B10`, violet `#8B5CF6`, lime `#C6F432`, like `#FF3B5C`). The root layout wraps the app in `GluestackUIProvider` (dark mode).
-- **Graphics** (`src/components/Graphics.tsx`) are code-only — aurora gradient backgrounds, a gradient hero on sign-in, gradient profile/tag headers and an illustrated empty-state card. No new image files.
-- The old Post-button `flex: 1` fix is now applied in `src/app/post.tsx` itself (the button uses `alignSelf: 'stretch'`); the workflow sed is kept only as a no-op.
-
-### How to test
-
-```bash
-npm install --legacy-peer-deps
-npx tsc --noEmit
-npx expo lint
-npx expo start
-```
-
-Scan the QR code with a development build (the app now uses native modules — Reanimated, Gesture Handler, UniWind — so plain Expo Go will not run it; use `eas build --profile development` or `npx expo run:android`).
-
-### How the build gets the new design
-
-Project files live directly in the repo root on this branch. `.github/workflows/build.yml` builds from the repo root and only extracts `assets/` (icons/splash) from the old `vybe-configured.zip` — it never unzips the old zip over `src/` or `package.json`. Keep that zip in the repo, or the build loses its icons.
-
 ## What works today (MVP)
 
 | Area | Features |
@@ -88,7 +63,33 @@ supabase/           database schema, security rules, triggers, storage
 scripts/seed.mjs    demo creators + videos
 ```
 
-## Roadmap
+## Gesture share (grab and release)
+
+Share a video with a hand gesture — no tapping through menus:
+
+1. While watching a video, close your open hand into a fist in front of the
+   front camera. The video is "held" (you'll see a lime **Video held** pill
+   and feel a vibration) for 60 seconds.
+2. Open a friend's chat and open your hand again. A 3-second **Sending…**
+   window starts — tap **Undo** to cancel, or let it finish and the video
+   card lands in the chat.
+
+**Without a camera:** long-press the Share button on a video to hold it,
+then tap **Send** on the banner above the chat composer. Turning
+**Gesture share** off in Settings stops the camera from ever starting.
+
+**Technical notes:** hand tracking uses the front camera with
+`react-native-vision-camera` (v4) and the MediaPipe Hand Landmarker frame
+processor (`expo-vision-camera-v4-mediapipe`, Android only — on iOS and web
+the detector is a no-op and only the long-press fallback works). In
+`app.json` the plugin is referenced as
+`expo-vision-camera-v4-mediapipe/plugin` (with `numHands: 1`) because the
+package ships no `app.plugin.js`, so the bare package name fails prebuild. It needs a
+**development build**, not Expo Go: `npx eas-cli@latest build --profile development`.
+The hand model `assets/hand_landmarker.task` (~7.8 MB, from Google MediaPipe)
+must be present in the repo at `assets/hand_landmarker.task` — the plugin
+copies it into Android assets at prebuild time. On-device only; no video
+frames leave the phone.
 
 - ~~**Phase 2a:** direct messages, comment replies and likes, report and block.~~ Done.
 - **Phase 2b (needs a development build, not Expo Go):** push notifications and a video editor (trim, music, text, filters). Also a moderation dashboard for reports.
