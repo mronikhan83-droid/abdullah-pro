@@ -1,17 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar, Header, IconButton, type IconName } from '@/components/ui';
 import { Alert } from '@/lib/alert';
+import { setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
 import { signOut as logOut } from '@/lib/api';
 import { colors, radius } from '@/lib/theme';
 import { useAuth } from '@/providers/AuthProvider';
 
 export default function SettingsScreen() {
   const { profile, session } = useAuth();
+  const { enabled: gestureShareEnabled } = useGestureShare();
 
   const signOut = () =>
     Alert.alert('Log out?', undefined, [
@@ -45,6 +47,21 @@ export default function SettingsScreen() {
           <Row icon="notifications-outline" label="Notifications" onPress={soon} />
           <Row icon="options-outline" label="Content preferences" onPress={soon} />
           <Row icon="moon-outline" label="Appearance" value="Dark" onPress={soon} />
+          <View style={styles.row}>
+            <View style={styles.rowIcon}>
+              <Ionicons name="hand-left-outline" size={18} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowLabel}>Gesture share</Text>
+              <Text style={styles.rowSub}>Close your hand on a video, open it in a chat</Text>
+            </View>
+            <Switch
+              value={gestureShareEnabled}
+              onValueChange={setGestureShareEnabled}
+              trackColor={{ false: colors.surfaceAlt, true: colors.primary }}
+              thumbColor={gestureShareEnabled ? colors.lime : colors.textMuted}
+            />
+          </View>
         </Section>
 
         <Section title="Support and about">
@@ -94,5 +111,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 11 },
   rowIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' },
   rowLabel: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '500' },
+  rowSub: { color: colors.textMuted, fontSize: 13, marginTop: 2 },
   rowValue: { color: colors.textMuted, fontSize: 14 },
 });

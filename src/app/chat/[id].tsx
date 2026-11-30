@@ -6,6 +6,8 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable,
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar, IconButton } from '@/components/ui';
+import { HandGestureListener, HeldBanner, useHeldRelease } from '@/components/GestureShare';
+import { clearHeld, useGestureShare } from '@/lib/gestureShare';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
 import { fetchConversationPeer, fetchMessage, fetchMessages, markConversationRead, sendMessage, subscribeInserts } from '@/lib/api';
@@ -92,6 +94,22 @@ export default function ChatScreen() {
 
   const openPeer = () => peer && router.push({ pathname: '/user/[id]', params: { id: peer.id } });
 
+  // Gesture share: send the held video into this chat (fist-open, or Send).
+  const { heldVideoId } = useGestureShare();
+  const sendVideo = useCallback(
+    async (videoId: string) => {
+      try {
+        const saved = await sendMessage(id, null, videoId);
+        setMessages((ms) => [saved, ...(ms ?? [])]);
+      } catch (e) {
+        Alert.alert('Video not sent', errorMessage(e));
+        throw e;
+      }
+    },
+    [id],
+  );
+  const { sending, release, undo } = useHeldRelease(sendVideo);
+
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={styles.header}>
@@ -147,6 +165,9 @@ export default function ChatScreen() {
             }}
           />
         )}
+
+        {heldVideoId && <HeldBanner heldVideoId={heldVideoId} sending={sending} onSend={release} onClose={clearHeld} onUndo={undo} />}
+        <HandGestureListener active={!!heldVideoId && !sending} onRelease={release} />
 
         <View style={[styles.composer, { paddingBottom: insets.bottom + 10 }]}>
           <TextInput

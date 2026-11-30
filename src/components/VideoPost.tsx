@@ -8,6 +8,8 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { Avatar, type IconName } from '@/components/ui';
+import { GrabToast, HandGestureListener } from '@/components/GestureShare';
+import { grabVideo } from '@/lib/gestureShare';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
 import { deleteVideo, registerView, setFollowing, setLiked, setSaved } from '@/lib/api';
@@ -106,6 +108,12 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
 
   const share = () => router.push({ pathname: '/share/[id]', params: { id: video.id } });
 
+  // Grab the video: long-press Share, or close a fist in front of the camera.
+  const grab = () => {
+    grabVideo(video.id);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
+
   const confirmDelete = () =>
     Alert.alert('Delete this video?', 'It will be removed from VYBE for everyone.', [
       { text: 'Cancel', style: 'cancel' },
@@ -199,9 +207,13 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
           onPress={() => router.push({ pathname: '/comments/[id]', params: { id: video.id } })}
         />
         <RailButton dense={dense} icon={video.saved_by_me ? 'bookmark' : 'bookmark-outline'} tint={video.saved_by_me ? colors.lime : undefined} label={compact(video.saves_count)} onPress={toggleSave} />
-        <RailButton dense={dense} icon="arrow-redo-outline" label="Share" onPress={share} />
+        <RailButton dense={dense} icon="arrow-redo-outline" label="Share" onPress={share} onLongPress={grab} />
         <RailButton dense={dense} icon="ellipsis-horizontal" label="More" onPress={openMore} />
       </View>
+
+      {/* Gesture share: only the active video's camera may run. */}
+      <HandGestureListener active={active && screenFocused} onGrab={grab} />
+      <GrabToast videoId={video.id} />
 
       {/* Caption block */}
       <View style={styles.meta} pointerEvents="box-none">
@@ -251,9 +263,9 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
 
 export const VideoPost = memo(VideoPostImpl);
 
-function RailButton({ icon, label, onPress, tint, dense }: { icon: IconName; label: string; onPress: () => void; tint?: string; dense?: boolean }) {
+function RailButton({ icon, label, onPress, onLongPress, tint, dense }: { icon: IconName; label: string; onPress: () => void; onLongPress?: () => void; tint?: string; dense?: boolean }) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.railButton, dense && { gap: 2 }, { transform: [{ scale: pressed ? 0.9 : 1 }] }]} hitSlop={6}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.railButton, dense && { gap: 2 }, { transform: [{ scale: pressed ? 0.9 : 1 }] }]} hitSlop={6}>
       <View style={[styles.railIcon, dense && styles.railIconDense]}>
         <Ionicons name={icon} size={dense ? 21 : 26} color={tint ?? colors.text} />
       </View>
