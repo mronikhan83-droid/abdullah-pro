@@ -177,7 +177,7 @@ export async function registerView(videoId: string) {
 
 // ───────────── Comments ─────────────
 
-const COMMENT_SELECT = '*, author:profiles(username, display_name, avatar_url)';
+const COMMENT_SELECT = '*, author:profiles!user_id(username, display_name, avatar_url)';
 
 async function withMyLikes(comments: Comment[]): Promise<Comment[]> {
   if (comments.length === 0) return comments;
@@ -263,7 +263,7 @@ export async function fetchConversationPeer(conversationId: string): Promise<Pro
   const row = must(
     await supabase
       .from('conversation_members')
-      .select('profile:profiles(*)')
+      .select('profile:profiles!user_id(*)')
       .eq('conversation_id', conversationId)
       .neq('user_id', me)
       .maybeSingle(),
@@ -271,7 +271,7 @@ export async function fetchConversationPeer(conversationId: string): Promise<Pro
   return row?.profile ?? null;
 }
 
-const MESSAGE_SELECT = '*, video:videos(id, thumbnail_url, caption, author:profiles(username, avatar_url))';
+const MESSAGE_SELECT = '*, video:videos(id, thumbnail_url, caption, author:profiles!user_id(username, avatar_url))';
 
 /** Newest first, for an inverted chat list. Pass `before` to page back in time. */
 export async function fetchMessages(conversationId: string, before?: string): Promise<Message[]> {
