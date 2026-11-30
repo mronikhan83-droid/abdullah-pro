@@ -1,19 +1,19 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Camera, useCameraDevice, useCameraPermission, useFrameProcessor, type Frame } from 'react-native-vision-camera';
+import {
+  Camera,
+  VisionCameraProxy,
+  useCameraDevice,
+  useCameraPermission,
+  useFrameProcessor,
+  type Frame,
+} from 'react-native-vision-camera';
 import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
 import { classifyHand } from '@/lib/handGesture';
 import type { HandDetectionResult } from 'expo-vision-camera-v4-mediapipe';
 import type { HandDetectorProps } from './HandDetector';
-
-// Injected natively by the expo-vision-camera-v4-mediapipe frame processor
-// plugin. It only exists inside a frame-processor worklet on Android.
-declare const detectHandLandmarks: (frame: Frame) => HandDetectionResult | null | undefined;
-
-/** Process at most one frame every 80 ms (~12.5 fps) to save battery. */
-const FRAME_INTERVAL_MS = 80;
 
 /**
  * Android-only hand tracker (loaded solely from HandDetector.tsx on Android).
@@ -26,12 +26,40 @@ const FRAME_INTERVAL_MS = 80;
  * Any failure — no permission, no front camera, tracker error — fails
  * silently: the component renders nothing and calls `onUnavailable` once,
  * so the camera-less fallback keeps working.
+ *
+ * NOTE (2026-11-30): the mediapipe package's README claims
+ * `detectHandLandmarks(frame)` is a global inside worklets, but that is
+ * wrong for VisionCamera v4. In v4 a native plugin is only reachable through
+ * `VisionCameraProxy.initFrameProcessorPlugin(name, options)` — the native
+ * side registers this plugin under the name "handLandmarker" and never
+ * injects a `detectHandLandmarks` global, so calling the bare global threw
+ * `ReferenceError: Property 'detectHandLandmarks' doesn't exist` and killed
+ * the app a few seconds after launch. The plugin is therefore created once
+ * here and invoked with `plugin.call(frame)` inside the worklet, which is
+ * the documented v4 API. The plugin's numHands/confidences are baked into
+ * the generated Kotlin at prebuild time (app.json), so the init options are
+ * empty.
  */
+/** Process at most one frame every 80 ms (~12.5 fps) to save battery. */
+const FRAME_INTERVAL_MS = 80;
+
 export default function HandDetectorNative({ active, onState, onUnavailable }: HandDetectorProps) {
   const device = useCameraDevice('front');
   const { hasPermission, requestPermission } = useCameraPermission();
   const [failed, setFailed] = useState(false);
   const lastProcessed = useSharedValue(0);
+
+  // The native plugin instance, created once. initFrameProcessorPlugin
+  // returns undefined when the native plugin was not registered (or throws
+  // when frame processors are unavailable), so a missing plugin is a normal
+  // failure, not a crash — see the effect below.
+  const [plugin] = useState(() => {
+    try {
+      return VisionCameraProxy.initFrameProcessorPlugin('handLandmarker', {});
+    } catch {
+      return undefined;
+    }
+  });
 
   // The worklet bridge is created once (lazy useState init). It closes over
   // the first-render `onState`, which is safe here: the caller (GestureShare)
@@ -42,6 +70,11 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
       onState(hand ? classifyHand(hand) : 'NONE');
     }),
   );
+
+  // A missing plugin means hand tracking can never run on this build.
+  // (Derived, not an effect, so no cascading render: lint forbids setState
+  // synchronously inside an effect.)
+  const unavailable = failed || plugin == null;
 
   // Ask for permission once, when the detector becomes active.
   useEffect(() => {
@@ -59,30 +92,31 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
     };
   }, [active, hasPermission, requestPermission]);
 
-  // Report unavailability once (permission denied, or a camera runtime
-  // error). Either way the component stays silent and the long-press
-  // fallback keeps working.
+  // Report unavailability once (no plugin, permission denied, or a camera
+  // runtime error). Either way the component stays silent and the
+  // long-press fallback keeps working.
   useEffect(() => {
-    if (failed) onUnavailable?.();
-  }, [failed, onUnavailable]);
+    if (unavailable) onUnavailable?.();
+  }, [unavailable, onUnavailable]);
 
   const frameProcessor = useFrameProcessor(
-    (frame) => {
+    (frame: Frame) => {
       'worklet';
+      if (plugin == null) return;
       if (frame.timestamp - lastProcessed.value < FRAME_INTERVAL_MS) return;
       lastProcessed.value = frame.timestamp;
       try {
-        const result = detectHandLandmarks(frame);
+        const result = plugin.call(frame) as HandDetectionResult | null | undefined;
         handleResult(result);
       } catch {
         // Tracker hiccup on this frame: ignore it silently. A persistent
         // failure surfaces through the camera's onError instead.
       }
     },
-    [handleResult],
+    [plugin, handleResult],
   );
 
-  if (!active || !hasPermission || !device) return null;
+  if (!active || !hasPermission || !device || plugin == null) return null;
 
   return (
     <View pointerEvents="none" style={styles.hidden}>

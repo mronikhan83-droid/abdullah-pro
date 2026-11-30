@@ -6,6 +6,7 @@ import { SafeAreaListener } from 'react-native-safe-area-context';
 import { Uniwind } from 'uniwind';
 
 import { GluestackUIProvider } from '@/components/gluestack/gluestack-ui-provider';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { colors } from '@/lib/theme';
 import { ActionSheetProvider } from '@/providers/ActionSheetProvider';
 import { AuthProvider, useAuth } from '@/providers/AuthProvider';
@@ -31,7 +32,9 @@ export default function RootLayout() {
               <View style={styles.app}>
                 <AuthProvider>
                   <ActionSheetProvider>
-                    <RootStack />
+                    <ErrorBoundary>
+                      <RootStack />
+                    </ErrorBoundary>
                   </ActionSheetProvider>
                 </AuthProvider>
               </View>
