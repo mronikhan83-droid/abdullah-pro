@@ -8,7 +8,10 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.vybe.app"
+      "bundleIdentifier": "com.vybe.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "VYBE uses your camera to detect hand gestures for sharing videos."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -42,7 +45,17 @@
           "photosPermission": "VYBE needs access to your library to upload videos and avatars."
         }
       ],
-      "expo-font"
+      "expo-font",
+      "react-native-vision-camera",
+      [
+        "expo-vision-camera-v4-mediapipe/plugin",
+        {
+          "numHands": 1,
+          "minDetectionConfidence": 0.5,
+          "minPresenceConfidence": 0.5,
+          "minTrackingConfidence": 0.5
+        }
+      ]
     ],
     "scheme": "vybe",
     "backgroundColor": "#0B0B10",
