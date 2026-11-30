@@ -55,7 +55,8 @@
           "minPresenceConfidence": 0.5,
           "minTrackingConfidence": 0.5
         }
-      ]
+      ],
+      "./plugins/withCameraXVersion"
     ],
     "scheme": "vybe",
     "backgroundColor": "#0B0B10",
