@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, Header, IconButton, type IconName } from '@/components/ui';
 import { Alert } from '@/lib/alert';
 import { setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
+import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { signOut as logOut } from '@/lib/api';
 import { colors, radius } from '@/lib/theme';
 import { useAuth } from '@/providers/AuthProvider';
@@ -14,6 +15,7 @@ import { useAuth } from '@/providers/AuthProvider';
 export default function SettingsScreen() {
   const { profile, session } = useAuth();
   const { enabled: gestureShareEnabled } = useGestureShare();
+  const diag = useGestureDiagnostics();
 
   const signOut = () =>
     Alert.alert('Log out?', undefined, [
@@ -62,6 +64,17 @@ export default function SettingsScreen() {
               thumbColor={gestureShareEnabled ? colors.lime : colors.textMuted}
             />
           </View>
+          <View style={styles.diagBox}>
+            <Text style={styles.diagTitle}>Hand tracker status</Text>
+            <DiagRow label="Plugin" value={diag.plugin} />
+            <DiagRow label="Camera permission" value={diag.permission} />
+            <DiagRow label="Last hand seen" value={diag.lastHand} />
+            <DiagRow label="Frames processed" value={String(diag.frames)} />
+            {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
+            <Text style={styles.diagHint}>
+              Open a video, show your open hand, then make a fist — watch “Last hand seen” change.
+            </Text>
+          </View>
         </Section>
 
         <Section title="Support and about">
@@ -103,6 +116,15 @@ function Row({ icon, label, value, onPress }: { icon: IconName; label: string; v
   );
 }
 
+function DiagRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.diagRow}>
+      <Text style={styles.diagLabel}>{label}</Text>
+      <Text style={styles.diagValue}>{value}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   card: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 5 },
   cardName: { color: colors.text, fontSize: 17, fontWeight: '700' },
@@ -113,4 +135,10 @@ const styles = StyleSheet.create({
   rowLabel: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '500' },
   rowSub: { color: colors.textMuted, fontSize: 13, marginTop: 2 },
   rowValue: { color: colors.textMuted, fontSize: 14 },
+  diagBox: { marginTop: 12, padding: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  diagTitle: { color: colors.text, fontSize: 14, fontWeight: '700', marginBottom: 8 },
+  diagRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 },
+  diagLabel: { color: colors.textMuted, fontSize: 13 },
+  diagValue: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  diagHint: { color: colors.textMuted, fontSize: 12, marginTop: 8 },
 });

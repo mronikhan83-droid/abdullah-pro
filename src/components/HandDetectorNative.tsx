@@ -12,6 +12,7 @@ import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
 import { classifyHand } from '@/lib/handGesture';
+import { noteGestureFrame, updateGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import type { HandDetectionResult } from 'expo-vision-camera-v4-mediapipe';
 import type { HandDetectorProps } from './HandDetector';
 
@@ -67,7 +68,10 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
   const [handleResult] = useState(() =>
     Worklets.createRunOnJS((result: HandDetectionResult | null | undefined) => {
       const hand = result?.hands?.[0];
-      onState(hand ? classifyHand(hand) : 'NONE');
+      const handState = hand ? classifyHand(hand) : 'NONE';
+      // Phone-only diagnostics (see gestureDiagnostics.ts): no adb here.
+      noteGestureFrame(result, handState);
+      onState(handState);
     }),
   );
 
@@ -76,16 +80,29 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
   // synchronously inside an effect.)
   const unavailable = failed || plugin == null;
 
+  // Report the plugin state for the on-screen diagnostics in Settings.
+  useEffect(() => {
+    updateGestureDiagnostics({ plugin: plugin ? 'ready' : 'missing' });
+  }, [plugin]);
+
   // Ask for permission once, when the detector becomes active.
   useEffect(() => {
-    if (!active || hasPermission) return;
+    if (hasPermission) {
+      updateGestureDiagnostics({ permission: 'granted' });
+      return;
+    }
+    if (!active) return;
     let cancelled = false;
     requestPermission()
       .then((granted) => {
-        if (!cancelled && !granted) setFailed(true);
+        if (cancelled) return;
+        updateGestureDiagnostics({ permission: granted ? 'granted' : 'denied' });
+        if (!granted) setFailed(true);
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (cancelled) return;
+        updateGestureDiagnostics({ permission: 'denied' });
+        setFailed(true);
       });
     return () => {
       cancelled = true;
