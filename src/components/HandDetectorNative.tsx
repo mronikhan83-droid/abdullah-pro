@@ -41,8 +41,8 @@ import type { HandDetectorProps } from './HandDetector';
  * the generated Kotlin at prebuild time (app.json), so the init options are
  * empty.
  */
-/** Process at most one frame every 80 ms (~12.5 fps) to save battery. */
-const FRAME_INTERVAL_MS = 80;
+/** Process at most one frame every 50 ms (~20 fps) to save battery. */
+const FRAME_INTERVAL_MS = 50;
 
 export default function HandDetectorNative({ active, onState, onUnavailable }: HandDetectorProps) {
   const device = useCameraDevice('front');
@@ -141,7 +141,7 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
         device={device}
         isActive={active}
         pixelFormat="rgb"
-        fps={15}
+        fps={30}
         frameProcessor={frameProcessor}
         photo={false}
         video={false}

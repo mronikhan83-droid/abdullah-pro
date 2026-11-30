@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { HandDetector } from './HandDetector';
 import { clearHeld, useGestureShare } from '@/lib/gestureShare';
+import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { createTransitionDetector, type HandState } from '@/lib/handGesture';
 import { colors, radius } from '@/lib/theme';
 
@@ -32,10 +33,12 @@ export function HandGestureListener({
   // (stable per post), and the chat release is guarded by the 3-second
   // timer in useHeldRelease, so a stale call cannot double-send.
   const [detector] = useState(() =>
+    // 3 stable frames (~150 ms at 20 fps) before a transition fires: fast
+    // enough to feel instant, still guarded against a one-frame flicker.
     createTransitionDetector((from, to) => {
       if (from === 'OPEN' && to === 'FIST') onGrab?.();
       else if (from === 'FIST' && to === 'OPEN') onRelease?.();
-    }),
+    }, 3),
   );
 
   const handleState = useCallback(
@@ -58,6 +61,27 @@ export function GrabToast({ videoId }: { videoId: string }) {
       <View style={styles.toast}>
         <Ionicons name="hand-left-outline" size={14} color={colors.limeText} />
         <Text style={styles.toastText}>Video held · open a chat to send</Text>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Live feedback that the tracker sees a hand, shown on the active video
+ * while the camera runs. Without this, a silent tracker looks identical to
+ * a working one until the fist actually grabs — this pill tells the user
+ * (and the diagnostics in Settings) in the moment whether their hand is
+ * being seen at all. Hidden when no frames have been processed yet or no
+ * hand is in view.
+ */
+export function HandSeenIndicator({ active }: { active: boolean }) {
+  const { lastHand, frames } = useGestureDiagnostics();
+  if (!active || frames === 0 || lastHand === 'NONE') return null;
+  return (
+    <View pointerEvents="none" style={styles.seenWrap}>
+      <View style={styles.seenPill}>
+        <Ionicons name="hand-left-outline" size={12} color={colors.lime} />
+        <Text style={styles.seenText}>{lastHand === 'FIST' ? 'Fist held' : 'Hand seen'}</Text>
       </View>
     </View>
   );
@@ -179,6 +203,19 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   toastText: { color: colors.limeText, fontSize: 13, fontWeight: '700' },
+  seenWrap: { position: 'absolute', top: 118, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
+  seenPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(11, 11, 16, 0.75)',
+    borderWidth: 1,
+    borderColor: colors.lime,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  seenText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',

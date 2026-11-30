@@ -8,7 +8,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { Avatar, type IconName } from '@/components/ui';
-import { GrabToast, HandGestureListener } from '@/components/GestureShare';
+import { GrabToast, HandGestureListener, HandSeenIndicator } from '@/components/GestureShare';
 import { grabVideo } from '@/lib/gestureShare';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
@@ -214,6 +214,7 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
       {/* Gesture share: only the active video's camera may run. */}
       <HandGestureListener active={active && screenFocused} onGrab={grab} />
       <GrabToast videoId={video.id} />
+      <HandSeenIndicator active={active && screenFocused} />
 
       {/* Caption block */}
       <View style={styles.meta} pointerEvents="box-none">
