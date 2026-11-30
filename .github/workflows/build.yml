@@ -1,6 +1,20 @@
-name: Build Android APK
+name: Build Android APK (Gluestack UI)
 on:
+  push:
+    branches: [gluestack-ui-modern]
   workflow_dispatch:
+
+# How this build picks up the new Gluestack design:
+# - The project files (src/, package.json, global.css, metro.config.js, …)
+#   live DIRECTLY in this repo at the root — the build runs from the repo
+#   root and never unzips the old vybe-configured.zip over them.
+# - The ONLY thing taken from the old zip is assets/ (app icons/splash),
+#   because binary images cannot be stored as text in the repo.
+#   The old vybe-configured.zip must therefore stay in the repo.
+# - The old Post-button sed is kept below as a harmless no-op: the fix is
+#   already applied in src/app/post.tsx, and the sed is scoped to the
+#   loading Post button line only, so it cannot touch anything else
+#   (e.g. the KeyboardAvoidingView's flex: 1).
 
 jobs:
   build:
@@ -10,24 +24,46 @@ jobs:
       EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_zf19csun1t1pKYYNbqvfig_juHeaoJI
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q vybe-configured.zip
-      - name: Fix Post button
-        run: |
-          sed -i 's/loading={busy} style={{ flex: 1 }} \/>/loading={busy} \/>/' vybe-main/src/app/post.tsx
+
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
+          cache: npm
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - run: npm install --legacy-peer-deps
-        working-directory: vybe-main
-      - run: npx expo prebuild --platform android --no-install
-        working-directory: vybe-main
-      - run: ./gradlew assembleRelease --no-daemon
-        working-directory: vybe-main/android
-      - uses: actions/upload-artifact@v4
+
+      # Assets only — never unzip the whole old zip (it would overwrite
+      # the new src/, package.json and Gluestack components).
+      - name: Extract assets from the old zip
+        run: |
+          unzip -o vybe-configured.zip 'vybe-main/assets/*' -d /tmp/vybe-assets
+          cp -r /tmp/vybe-assets/vybe-main/assets ./assets
+          ls assets
+
+      # Legacy no-op: the Post-button flex fix already lives in
+      # src/app/post.tsx (the button now uses alignSelf: 'stretch').
+      # Scoped to the loading={busy} button line only.
+      - name: Post-button sed (legacy no-op)
+        run: sed -i '/loading={busy}/s/ style={{ flex: 1 }}//' src/app/post.tsx || true
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Prebuild Android (native project, no install)
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: vybe-apk
-          path: vybe-main/android/app/build/outputs/apk/release/*.apk
+          name: vybe-gluestack-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
