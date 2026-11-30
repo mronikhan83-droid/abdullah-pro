@@ -33,10 +33,14 @@ jobs:
 
       # Assets only. Never unzip the whole old zip (it would overwrite
       # the new src/, package.json and Gluestack components).
+      # NOTE: "/." and the trailing "/" copy the zip's files INTO the existing
+      # ./assets folder (which already holds hand_landmarker.task) instead of
+      # nesting a second assets/ folder inside it.
       - name: Extract assets from the old zip
         run: |
           unzip -o vybe-configured.zip 'vybe-main/assets/*' -d /tmp/vybe-assets
-          cp -r /tmp/vybe-assets/vybe-main/assets ./assets
+          mkdir -p ./assets
+          cp -r /tmp/vybe-assets/vybe-main/assets/. ./assets/
           ls assets
 
       - name: Install dependencies
