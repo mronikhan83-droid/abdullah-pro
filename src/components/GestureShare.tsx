@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+
+import { HandDetector } from './HandDetector';
+import { clearHeld, useGestureShare } from '@/lib/gestureShare';
+import { createTransitionDetector, type HandState } from '@/lib/handGesture';
+import { colors, radius } from '@/lib/theme';
+
+/**
+ * Listens for the grab/release gestures and translates them into callbacks.
+ *
+ * OPEN → FIST (held steady) grabs, FIST → OPEN releases. The camera only
+ * runs when the parent says `active` AND the gesture-share setting is on, so
+ * turning the feature off in Settings guarantees the camera never starts.
+ * Only one listener is ever active at a time (the active video, or the open
+ * chat while a video is held), so only one camera runs at once.
+ */
+export function HandGestureListener({
+  active,
+  onGrab,
+  onRelease,
+}: {
+  active: boolean;
+  onGrab?: () => void;
+  onRelease?: () => void;
+}) {
+  const { enabled } = useGestureShare();
+  // The transition detector is created once (lazy useState init) so its
+  // frame-streak state survives re-renders. It closes over the first-render
+  // callbacks, which is safe here: the video grab only needs the video id
+  // (stable per post), and the chat release is guarded by the 3-second
+  // timer in useHeldRelease, so a stale call cannot double-send.
+  const [detector] = useState(() =>
+    createTransitionDetector((from, to) => {
+      if (from === 'OPEN' && to === 'FIST') onGrab?.();
+      else if (from === 'FIST' && to === 'OPEN') onRelease?.();
+    }),
+  );
+
+  const handleState = useCallback(
+    (state: HandState) => {
+      detector(state);
+    },
+    [detector],
+  );
+
+  if (!enabled) return null;
+  return <HandDetector active={active} onState={handleState} />;
+}
+
+/** Small lime pill over a video while that video is held. */
+export function GrabToast({ videoId }: { videoId: string }) {
+  const { heldVideoId } = useGestureShare();
+  if (heldVideoId !== videoId) return null;
+  return (
+    <View pointerEvents="none" style={styles.toastWrap}>
+      <View style={styles.toast}>
+        <Ionicons name="hand-left-outline" size={14} color={colors.limeText} />
+        <Text style={styles.toastText}>Video held · open a chat to send</Text>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The 3-second "Sending…" window after a release.
+ *
+ * Call `release()` to start it; `undo()` cancels it. If the window runs out,
+ * `send(videoId)` is called and the held video is cleared. If sending fails,
+ * the video stays held so the user can try again.
+ */
+export function useHeldRelease(send: (videoId: string) => Promise<void>) {
+  const { heldVideoId } = useGestureShare();
+  const [sending, setSending] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendRef = useRef(send);
+  const heldRef = useRef(heldVideoId);
+
+  useEffect(() => {
+    sendRef.current = send;
+    heldRef.current = heldVideoId;
+  });
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const release = useCallback(() => {
+    const videoId = heldRef.current;
+    if (!videoId || sending || timer.current !== null) return;
+    setSending(true);
+    timer.current = setTimeout(async () => {
+      timer.current = null;
+      // The hold may have expired (60 s) while the window was open.
+      if (heldRef.current !== videoId) {
+        setSending(false);
+        return;
+      }
+      try {
+        await sendRef.current(videoId);
+        clearHeld();
+      } catch {
+        // send() already surfaced the error; keep the video held.
+      } finally {
+        setSending(false);
+      }
+    }, 3000);
+  }, [sending]);
+
+  const undo = useCallback(() => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setSending(false);
+  }, []);
+
+  return { sending, release, undo };
+}
+
+/** Banner above the chat composer while a video is held. */
+export function HeldBanner({
+  heldVideoId,
+  sending,
+  onSend,
+  onClose,
+  onUndo,
+}: {
+  heldVideoId: string | null;
+  sending: boolean;
+  onSend: () => void;
+  onClose: () => void;
+  onUndo: () => void;
+}) {
+  if (!heldVideoId && !sending) return null;
+  return (
+    <View style={styles.banner}>
+      <Ionicons name="hand-left-outline" size={18} color={colors.lime} />
+      {sending ? (
+        <>
+          <Text style={styles.bannerText}>Sending…</Text>
+          <Pressable onPress={onUndo} hitSlop={8} style={styles.undoBtn}>
+            <Text style={styles.undoText}>Undo</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <Text style={[styles.bannerText, { flex: 1 }]}>Video held — open your hand to send</Text>
+          <Pressable onPress={onSend} style={styles.sendBtn}>
+            <Text style={styles.sendText}>Send</Text>
+          </Pressable>
+          <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+            <Ionicons name="close" size={18} color={colors.textMuted} />
+          </Pressable>
+        </>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  toastWrap: { position: 'absolute', top: 76, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
+  toast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.lime,
+    borderRadius: radius.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
+  toastText: { color: colors.limeText, fontSize: 13, fontWeight: '700' },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 12,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  bannerText: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
+  sendBtn: { backgroundColor: colors.lime, borderRadius: radius.pill, paddingHorizontal: 16, paddingVertical: 8 },
+  sendText: { color: colors.limeText, fontSize: 14, fontWeight: '800' },
+  undoBtn: { paddingHorizontal: 8, paddingVertical: 6 },
+  undoText: { color: colors.lime, fontSize: 14, fontWeight: '700' },
+  closeBtn: { padding: 2 },
+});

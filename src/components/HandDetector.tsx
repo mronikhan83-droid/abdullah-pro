@@ -1,0 +1,42 @@
+import { useEffect, useRef } from 'react';
+import { Platform } from 'react-native';
+
+import type { HandState } from '@/lib/handGesture';
+
+export type HandDetectorProps = {
+  /** When true the front camera runs; when false it is fully off. */
+  active: boolean;
+  /** Called every processed frame with the current hand state. */
+  onState: (state: HandState) => void;
+  /** Called once when hand tracking is unavailable (unsupported platform, no permission, tracker failure). */
+  onUnavailable?: () => void;
+};
+
+/**
+ * Front-camera hand tracker.
+ *
+ * The MediaPipe frame-processor plugin is Android-only, and its native code
+ * is not part of the web or iOS bundles. The real implementation lives in
+ * `HandDetectorNative.tsx` and is only required on Android, so web and iOS
+ * never load `react-native-vision-camera` at all. On those platforms this
+ * component renders nothing and reports itself unavailable once, so the
+ * camera-less fallback (long-press Share, then Send) keeps working.
+ */
+export function HandDetector({ active, onState, onUnavailable }: HandDetectorProps) {
+  const unavailableReported = useRef(false);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' && !unavailableReported.current) {
+      unavailableReported.current = true;
+      onUnavailable?.();
+    }
+  }, [onUnavailable]);
+
+  if (Platform.OS !== 'android') return null;
+
+  // Dynamic require: Metro only evaluates this module on Android. On web the
+  // require never runs, so the vision-camera native code is never loaded.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const NativeDetector = require('./HandDetectorNative').default as React.ComponentType<HandDetectorProps>;
+  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} />;
+}
