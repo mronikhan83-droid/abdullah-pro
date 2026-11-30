@@ -5,16 +5,12 @@ on:
   workflow_dispatch:
 
 # How this build picks up the new Gluestack design:
-# - The project files (src/, package.json, global.css, metro.config.js, …)
-#   live DIRECTLY in this repo at the root — the build runs from the repo
+# - The project files (src/, package.json, global.css, metro.config.js, ...)
+#   live DIRECTLY in this repo at the root. The build runs from the repo
 #   root and never unzips the old vybe-configured.zip over them.
 # - The ONLY thing taken from the old zip is assets/ (app icons/splash),
 #   because binary images cannot be stored as text in the repo.
 #   The old vybe-configured.zip must therefore stay in the repo.
-# - The old Post-button sed is kept below as a harmless no-op: the fix is
-#   already applied in src/app/post.tsx, and the sed is scoped to the
-#   loading Post button line only, so it cannot touch anything else
-#   (e.g. the KeyboardAvoidingView's flex: 1).
 
 jobs:
   build:
@@ -35,19 +31,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Assets only — never unzip the whole old zip (it would overwrite
+      # Assets only. Never unzip the whole old zip (it would overwrite
       # the new src/, package.json and Gluestack components).
       - name: Extract assets from the old zip
         run: |
           unzip -o vybe-configured.zip 'vybe-main/assets/*' -d /tmp/vybe-assets
           cp -r /tmp/vybe-assets/vybe-main/assets ./assets
           ls assets
-
-      # Legacy no-op: the Post-button flex fix already lives in
-      # src/app/post.tsx (the button now uses alignSelf: 'stretch').
-      # Scoped to the loading={busy} button line only.
-      - name: Post-button sed (legacy no-op)
-        run: sed -i '/loading={busy}/s/ style={{ flex: 1 }}//' src/app/post.tsx || true
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
