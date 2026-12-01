@@ -4,6 +4,7 @@ import {
   Camera,
   VisionCameraProxy,
   useCameraDevice,
+  useCameraFormat,
   useCameraPermission,
   useFrameProcessor,
   type Frame,
@@ -60,6 +61,20 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
   const { hasPermission, requestPermission } = useCameraPermission();
   const [failed, setFailed] = useState(false);
   const lastProcessed = useSharedValue(0);
+  // Small format for the hand tracker (~640x480, ~15 fps): the detector
+  // only needs small frames, and a small format keeps detection fast.
+  //
+  // NOTE (2026-12-01): this format is REQUIRED, not optional. The Camera
+  // used to pass fps={30} with no format, and the session died on launch
+  // with "format/format-required: The prop \"fps\" requires a format to be
+  // set, but format was null!" — verified in VisionCamera 4.7.2 source:
+  // CameraSession+Configuration.kt calls assertFormatRequirement("fps", ...)
+  // whenever fps is set, and CameraError.kt:91 builds exactly that message.
+  // fps is the only format-required prop we pass (videoStabilizationMode,
+  // videoHdr and videoBitRate are not used). When no format matches, fps
+  // is not sent either, so the Camera falls back to its default format
+  // instead of throwing.
+  const format = useCameraFormat(device, [{ videoResolution: { width: 640, height: 480 } }, { fps: 15 }]);
   // Frames the worklet received (any frame at all). Reported to the
   // diagnostics ~once a second so the Settings test can tell "the worklet
   // never runs" (seen 0) from "the plugin call fails" (seen grows, processed 0).
@@ -276,8 +291,9 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
         {...(noProcessor
           ? {}
           : {
+              format,
+              fps: format ? Math.min(15, format.maxFps) : undefined,
               pixelFormat: 'rgb' as const,
-              fps: 30,
               frameProcessor,
               photo: false,
               video: false,
