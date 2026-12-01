@@ -3,10 +3,11 @@ import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, { ZoomIn } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar, IconButton } from '@/components/ui';
-import { HandGestureListener, HeldBanner, useHeldRelease } from '@/components/GestureShare';
+import { HandGestureListener, HandStatusDot, HeldBanner, useHeldRelease } from '@/components/GestureShare';
 import { clearHeld, useGestureShare } from '@/lib/gestureShare';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
@@ -95,20 +96,32 @@ export default function ChatScreen() {
   const openPeer = () => peer && router.push({ pathname: '/user/[id]', params: { id: peer.id } });
 
   // Gesture share: send the held video into this chat (fist-open, or Send).
+  // The send is immediate — no waiting window. The saved message lands at
+  // the top of the list (inverted) with a spring scale-up, and the release
+  // orb in the banner bursts as it arrives.
   const { heldVideoId } = useGestureShare();
+  const [justSentId, setJustSentId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!justSentId) return;
+    const t = setTimeout(() => setJustSentId(null), 2000);
+    return () => clearTimeout(t);
+  }, [justSentId]);
   const sendVideo = useCallback(
-    async (videoId: string) => {
+    async (videoId: string): Promise<Message | null> => {
       try {
-        const saved = await sendMessage(id, null, videoId);
-        setMessages((ms) => [saved, ...(ms ?? [])]);
+        return await sendMessage(id, null, videoId);
       } catch (e) {
         Alert.alert('Video not sent', errorMessage(e));
-        throw e;
+        return null;
       }
     },
     [id],
   );
-  const { sending, release, undo } = useHeldRelease(sendVideo);
+  const onSent = useCallback((saved: Message) => {
+    setMessages((ms) => [saved, ...(ms ?? [])]);
+    setJustSentId(saved.id);
+  }, []);
+  const { phase, release } = useHeldRelease(sendVideo, onSent);
 
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -150,7 +163,10 @@ export default function ChatScreen() {
               return (
                 <View>
                   {showStamp && <Text style={styles.stamp}>{stamp(item.created_at)}</Text>}
-                  <View style={[styles.bubbleRow, mine && { justifyContent: 'flex-end' }]}>
+                  <Animated.View
+                    entering={item.id === justSentId ? ZoomIn.duration(320).springify().damping(13) : undefined}
+                    style={[styles.bubbleRow, mine && { justifyContent: 'flex-end' }]}
+                  >
                     <View style={{ maxWidth: '78%', gap: 4, alignItems: mine ? 'flex-end' : 'flex-start' }}>
                       {item.video_id && <VideoCard message={item} />}
                       {!!item.body && (
@@ -159,15 +175,18 @@ export default function ChatScreen() {
                         </View>
                       )}
                     </View>
-                  </View>
+                  </Animated.View>
                 </View>
               );
             }}
           />
         )}
 
-        {heldVideoId && <HeldBanner heldVideoId={heldVideoId} sending={sending} onSend={release} onClose={clearHeld} onUndo={undo} />}
-        <HandGestureListener active={!!heldVideoId && !sending} onRelease={release} />
+        {(heldVideoId || phase !== 'idle') && (
+          <HeldBanner heldVideoId={heldVideoId} phase={phase} onSend={release} onClose={clearHeld} />
+        )}
+        <HandGestureListener active={!!heldVideoId} onRelease={release} />
+        <HandStatusDot active={!!heldVideoId} style={{ top: 76 }} />
 
         <View style={[styles.composer, { paddingBottom: insets.bottom + 10 }]}>
           <TextInput

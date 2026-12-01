@@ -8,8 +8,9 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { Avatar, type IconName } from '@/components/ui';
-import { GrabToast, CameraDebugBadge, HandGestureListener, HandSeenIndicator } from '@/components/GestureShare';
-import { grabVideo } from '@/lib/gestureShare';
+import { GrabToast, CameraDebugBadge, HandGestureListener, HandSeenIndicator, HandStatusDot } from '@/components/GestureShare';
+import { GrabOrb, GrabProgressRing } from '@/components/GestureOrb';
+import { grabVideo, markGestureTipSeen, useGestureShare } from '@/lib/gestureShare';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
 import { deleteVideo, registerView, setFollowing, setLiked, setSaved } from '@/lib/api';
@@ -111,8 +112,31 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   // Grab the video: long-press Share, or close a fist in front of the camera.
   const grab = () => {
     grabVideo(video.id);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   };
+
+  // Gesture share UI state: which video is held, the fist-confirmation
+  // progress (optimistic ring), and the first-time tip (shown once ever).
+  const { heldVideoId, enabled: gestureEnabled, tipSeen } = useGestureShare();
+  const [grabProgress, setGrabProgress] = useState(0);
+  const [tipDismissed, setTipDismissed] = useState(false);
+  const [tipActive, setTipActive] = useState(false);
+  // First-time tip: when the active video first becomes eligible, latch the
+  // tip on (state adjusted during render, per React docs — same pattern as
+  // the pause reset above). It stays until tapped or 6 s pass, and the
+  // stored flag means it never shows again in a later session.
+  if (active && screenFocused && gestureEnabled && !tipSeen && !tipDismissed && !tipActive) {
+    setTipActive(true);
+  }
+  useEffect(() => {
+    if (!tipActive) return;
+    markGestureTipSeen();
+    const t = setTimeout(() => {
+      setTipActive(false);
+      setTipDismissed(true);
+    }, 6000);
+    return () => clearTimeout(t);
+  }, [tipActive]);
 
   const confirmDelete = () =>
     Alert.alert('Delete this video?', 'It will be removed from VYBE for everyone.', [
@@ -211,11 +235,35 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
         <RailButton dense={dense} icon="ellipsis-horizontal" label="More" onPress={openMore} />
       </View>
 
-      {/* Gesture share: only the active video's camera may run. */}
-      <HandGestureListener active={active && screenFocused} onGrab={grab} />
+      {/* Gesture share: only the active video's camera may run. Neighbours
+          keep a warm standby camera so switching videos doesn't restart
+          the session. */}
+      <HandGestureListener
+        active={active && screenFocused}
+        standby={mounted && screenFocused}
+        onGrab={grab}
+        onGrabProgress={setGrabProgress}
+      />
       <GrabToast videoId={video.id} />
       <HandSeenIndicator active={active && screenFocused} />
+      <HandStatusDot active={active && screenFocused} />
       <CameraDebugBadge active={active && screenFocused} />
+      {heldVideoId === video.id ? <GrabOrb videoHeight={height} /> : null}
+      {active && screenFocused ? <GrabProgressRing progress={grabProgress} /> : null}
+      {tipActive && active && screenFocused ? (
+        <Pressable
+          onPress={() => {
+            setTipActive(false);
+            setTipDismissed(true);
+          }}
+          style={styles.tipWrap}
+        >
+          <View style={styles.tipPill}>
+            <Ionicons name="hand-left-outline" size={13} color={colors.lime} />
+            <Text style={styles.tipText}>হাত খুলুন, তারপর মুঠো করুন</Text>
+          </View>
+        </Pressable>
+      ) : null}
 
       {/* Caption block */}
       <View style={styles.meta} pointerEvents="box-none">
@@ -332,4 +380,17 @@ const styles = StyleSheet.create({
   views: { color: colors.textMuted, fontSize: 12, marginLeft: 6 },
   progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.2)' },
   progressFill: { height: 3 },
+  tipWrap: { position: 'absolute', top: 186, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
+  tipPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(11, 11, 16, 0.85)',
+    borderWidth: 1,
+    borderColor: colors.lime,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  tipText: { color: colors.text, fontSize: 13, fontWeight: '600' },
 });

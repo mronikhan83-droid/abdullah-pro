@@ -68,15 +68,29 @@ scripts/seed.mjs    demo creators + videos
 Share a video with a hand gesture — no tapping through menus:
 
 1. While watching a video, close your open hand into a fist in front of the
-   front camera. The video is "held" (you'll see a lime **Video held** pill
-   and feel a vibration) for 60 seconds.
-2. Open a friend's chat and open your hand again. A 3-second **Sending…**
-   window starts — tap **Undo** to cancel, or let it finish and the video
-   card lands in the chat.
+   front camera. The video shrinks into a glowing purple-and-lime orb at the
+   bottom of the screen (you'll feel a heavy vibration) and stays "held" for
+   60 seconds — a small progress ring around the orb fills while the fist is
+   being confirmed, so it feels instant.
+2. Open a friend's chat and open your hand again. The video is sent
+   **immediately** — the orb flies up from the banner into the message list
+   and bursts as the video card springs in. No waiting window, no Undo.
 
 **Without a camera:** long-press the Share button on a video to hold it,
 then tap **Send** on the banner above the chat composer. Turning
 **Gesture share** off in Settings stops the camera from ever starting.
+
+**Speed:** the tracker runs the front camera at up to 30 fps (640×480) and
+processes frames at full speed only while a hand is in view (10 fps when
+there is none, to save battery). A fist is confirmed after 2–3 stable
+frames (~100–150 ms on Balanced), with a dead band between "curled" and
+"straight" so a half-closed hand can neither grab nor release by accident.
+**Gesture sensitivity** in Settings (Fast / Balanced / Careful) changes how
+many stable frames a gesture needs — Fast answers quickest but may trigger
+by mistake. Settings also shows the measured **Avg FPS** and **Grab time**
+(first fist frame → confirmed grab, in ms), so the speed can be checked on
+the phone. The first time a video plays, a one-time tip says "হাত খুলুন,
+তারপর মুঠো করুন".
 
 **Technical notes:** hand tracking uses the front camera with
 `react-native-vision-camera` (v4) and the MediaPipe Hand Landmarker frame
@@ -84,7 +98,10 @@ processor (`expo-vision-camera-v4-mediapipe`, Android only — on iOS and web
 the detector is a no-op and only the long-press fallback works). In
 `app.json` the plugin is referenced as
 `expo-vision-camera-v4-mediapipe/plugin` (with `numHands: 1`) because the
-package ships no `app.plugin.js`, so the bare package name fails prebuild. It needs a
+package ships no `app.plugin.js`, so the bare package name fails prebuild.
+The plugin's detection/presence/tracking confidences are 0.4 (the plugin's
+own documented defaults — 0.5 was stricter and missed hands more often).
+The camera runs a small 640×480 format at up to 30 fps. It needs a
 **development build**, not Expo Go: `npx eas-cli@latest build --profile development`.
 The hand model `assets/hand_landmarker.task` (~7.8 MB, from Google MediaPipe)
 must be present in the repo at `assets/hand_landmarker.task` — the plugin

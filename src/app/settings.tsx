@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, Header, IconButton, type IconName } from '@/components/ui';
 import { HandDetector } from '@/components/HandDetector';
 import { Alert } from '@/lib/alert';
-import { setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
+import { setGestureSensitivity, setGestureShareEnabled, useGestureShare, type GestureSensitivity } from '@/lib/gestureShare';
 import { resetGestureSession, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { signOut as logOut } from '@/lib/api';
 import { colors, radius } from '@/lib/theme';
@@ -16,7 +16,7 @@ import { useAuth } from '@/providers/AuthProvider';
 
 export default function SettingsScreen() {
   const { profile, session } = useAuth();
-  const { enabled: gestureShareEnabled } = useGestureShare();
+  const { enabled: gestureShareEnabled, sensitivity: gestureSensitivity } = useGestureShare();
   const diag = useGestureDiagnostics();
 
   const signOut = () =>
@@ -66,6 +66,7 @@ export default function SettingsScreen() {
               thumbColor={gestureShareEnabled ? colors.lime : colors.textMuted}
             />
           </View>
+          {gestureShareEnabled ? <SensitivityRow sensitivity={gestureSensitivity} /> : null}
           <View style={styles.diagBox}>
             <Text style={styles.diagTitle}>Hand tracker status</Text>
             <DiagRow label="Plugin" value={diag.plugin} />
@@ -73,6 +74,8 @@ export default function SettingsScreen() {
             <DiagRow label="Camera" value={diag.camera} />
             <DiagRow label="Last hand seen" value={diag.lastHand} />
             <DiagRow label="Frames processed" value={String(diag.frames)} />
+            <DiagRow label="Avg FPS" value={diag.avgFps > 0 ? diag.avgFps.toFixed(1) : '—'} />
+            <DiagRow label="Grab time" value={diag.grabMs != null ? `${diag.grabMs} ms` : '—'} />
             {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
             <Text style={styles.diagHint}>
               Open a video, show your open hand, then make a fist — watch “Last hand seen” change.
@@ -125,6 +128,34 @@ function DiagRow({ label, value }: { label: string; value: string }) {
     <View style={styles.diagRow}>
       <Text style={styles.diagLabel}>{label}</Text>
       <Text style={styles.diagValue}>{value}</Text>
+    </View>
+  );
+}
+
+const SENSITIVITY_OPTIONS: { value: GestureSensitivity; label: string; desc: string }[] = [
+  { value: 'fast', label: 'Fast', desc: 'Fastest response — may grab by mistake more often.' },
+  { value: 'balanced', label: 'Balanced', desc: 'A balance of speed and accuracy (default).' },
+  { value: 'careful', label: 'Careful', desc: 'Fewer false triggers — a little slower to grab.' },
+];
+
+/** How eager the fist/open detector is. Saved; Fast needs only 2 stable frames, Balanced 3, Careful 5. */
+function SensitivityRow({ sensitivity }: { sensitivity: GestureSensitivity }) {
+  const active = SENSITIVITY_OPTIONS.find((o) => o.value === sensitivity) ?? SENSITIVITY_OPTIONS[1];
+  return (
+    <View style={styles.sensBox}>
+      <Text style={styles.sensLabel}>Gesture sensitivity</Text>
+      <View style={styles.sensRow}>
+        {SENSITIVITY_OPTIONS.map((o) => (
+          <Pressable
+            key={o.value}
+            onPress={() => setGestureSensitivity(o.value)}
+            style={[styles.sensOpt, sensitivity === o.value && styles.sensOptActive]}
+          >
+            <Text style={[styles.sensOptText, sensitivity === o.value && styles.sensOptTextActive]}>{o.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.sensDesc}>{active.desc}</Text>
     </View>
   );
 }
@@ -227,6 +258,14 @@ const styles = StyleSheet.create({
   rowSub: { color: colors.textMuted, fontSize: 13, marginTop: 2 },
   rowValue: { color: colors.textMuted, fontSize: 14 },
   diagBox: { marginTop: 12, padding: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  sensBox: { marginTop: 12, padding: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  sensLabel: { color: colors.text, fontSize: 14, fontWeight: '700', marginBottom: 8 },
+  sensRow: { flexDirection: 'row', gap: 8 },
+  sensOpt: { flex: 1, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderRadius: radius.pill, paddingVertical: 9 },
+  sensOptActive: { backgroundColor: colors.lime },
+  sensOptText: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  sensOptTextActive: { color: colors.limeText, fontWeight: '800' },
+  sensDesc: { color: colors.textMuted, fontSize: 12, marginTop: 8 },
   diagTitle: { color: colors.text, fontSize: 14, fontWeight: '700', marginBottom: 8 },
   diagRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 },
   diagLabel: { color: colors.textMuted, fontSize: 13 },

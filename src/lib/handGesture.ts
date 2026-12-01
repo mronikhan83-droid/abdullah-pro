@@ -7,6 +7,15 @@
  * - MediaPipe Gesture Recognizer gives a label; `fromGestureLabel` maps it.
  * `createTransitionDetector` debounces the raw per-frame state so a flicker
  * never triggers a grab or a release by accident.
+ *
+ * Speed and robustness (2026-12-01): the classifier works on distances
+ * normalized by hand size (wrist → middle-finger base), so a hand far from
+ * the camera, close to it, or tilted gives the same answer — no Y-axis
+ * comparison, so rotation doesn't break it. Each finger has a dead band
+ * between "curled" and "straight": a half-curled finger is ambiguous and
+ * returns NONE, which never changes the last stable state (hysteresis).
+ * `createLandmarkSmoother` averages the last 3 landmark sets to calm
+ * per-frame jitter without adding a vote delay.
  */
 
 export type HandState = 'OPEN' | 'FIST' | 'NONE';
@@ -29,25 +38,85 @@ function distance(a: HandLandmarkPoint, b: HandLandmarkPoint): number {
 }
 
 /**
+ * Curl of one finger, from tip/base distances to the wrist, normalized by
+ * hand size (wrist → middle-finger base, landmark 0 → 9). A straight finger
+ * has its tip roughly twice as far from the wrist as its base
+ * (tip ≈ base + finger length, both ≈ one palm length); a curled finger's
+ * tip folds back to about the base's distance or less. The ratio is
+ * scale-invariant, so the same thresholds hold near or far.
+ *
+ * - ratio < 0.95: curled (tip closer than its base, with a 5% margin).
+ * - ratio > 1.25: straight (well clear of a loose curl).
+ * - in between: ambiguous — counts as neither, so a half-closed hand
+ *   returns NONE and the transition detector keeps the last stable state.
+ */
+function fingerCurl(
+  landmarks: readonly HandLandmarkPoint[],
+  tip: number,
+  base: number,
+  handScale: number,
+): 'curled' | 'straight' | 'ambiguous' {
+  const wrist = landmarks[0];
+  const tipPoint = landmarks[tip];
+  const basePoint = landmarks[base];
+  if (!wrist || !tipPoint || !basePoint) return 'ambiguous';
+  const tipNorm = distance(tipPoint, wrist) / handScale;
+  const baseNorm = distance(basePoint, wrist) / handScale;
+  if (baseNorm <= 0) return 'ambiguous';
+  const ratio = tipNorm / baseNorm;
+  if (ratio < 0.95) return 'curled';
+  if (ratio > 1.25) return 'straight';
+  return 'ambiguous';
+}
+
+/**
+ * Whether the thumb is lying across the fingers (a fist's thumb).
+ *
+ * The thumb is judged by its own rule: in a fist it folds across the
+ * index/middle finger bases, so its tip ends up close to landmark 5 or 9
+ * (within 0.6 palm lengths). An open palm's thumb sticks out sideways, far
+ * from both. Mirroring doesn't matter here — both tests are distances, and
+ * distances are mirror-invariant.
+ */
+function thumbAcrossFingers(landmarks: readonly HandLandmarkPoint[], handScale: number): boolean {
+  const tip = landmarks[4];
+  const indexBase = landmarks[5];
+  const middleBase = landmarks[9];
+  if (!tip || !indexBase || !middleBase) return false;
+  return (
+    Math.min(distance(tip, indexBase), distance(tip, middleBase)) / handScale < 0.6
+  );
+}
+
+/**
  * Classify a hand from its 21 MediaPipe landmarks.
  *
- * A finger is curled when its tip is closer to the wrist (point 0) than its
- * base is. 3+ curled fingers => FIST, none curled => OPEN, in between => NONE.
+ * - FIST: 3+ of the four fingers curled (the thumb is not counted — a fist
+ *   with the thumb sticking out is still a fist).
+ * - OPEN: 3+ fingers straight AND the thumb not lying across the fingers.
+ * - Anything else (a half-closed hand, a tucked thumb, a partial view):
+ *   NONE — the transition detector keeps the last stable state, so an
+ *   in-between pose can neither grab nor release by accident.
  * Missing or short landmark arrays => NONE.
  */
 export function classifyHand(landmarks: readonly HandLandmarkPoint[]): HandState {
   if (!landmarks || landmarks.length < 21) return 'NONE';
   const wrist = landmarks[0];
-  if (!wrist) return 'NONE';
+  const middleBase = landmarks[9];
+  if (!wrist || !middleBase) return 'NONE';
+  const handScale = distance(wrist, middleBase);
+  if (handScale <= 0) return 'NONE';
+
   let curled = 0;
+  let straight = 0;
   for (const { tip, base } of FINGERS) {
-    const tipPoint = landmarks[tip];
-    const basePoint = landmarks[base];
-    if (!tipPoint || !basePoint) return 'NONE';
-    if (distance(tipPoint, wrist) < distance(basePoint, wrist)) curled += 1;
+    const curl = fingerCurl(landmarks, tip, base, handScale);
+    if (curl === 'curled') curled += 1;
+    else if (curl === 'straight') straight += 1;
   }
+
   if (curled >= 3) return 'FIST';
-  if (curled === 0) return 'OPEN';
+  if (straight >= 3 && !thumbAcrossFingers(landmarks, handScale)) return 'OPEN';
   return 'NONE';
 }
 
@@ -58,48 +127,122 @@ export function fromGestureLabel(label: string | null | undefined): HandState {
   return 'NONE';
 }
 
-export type HandTransition = (from: HandState, to: HandState) => void;
+/**
+ * Running average of the last few landmark sets (default 3).
+ *
+ * MediaPipe already tracks between frames, but the raw landmarks still
+ * jitter by a pixel or two, which can flip a finger's ratio across a
+ * threshold for one frame. Averaging 3 frames calms that without a
+ * majority-vote delay: the output lags the newest frame by about one frame
+ * (~33 ms at 30 fps). A frame with no hand clears the buffer, so a stale
+ * hand can never linger after the hand leaves the view.
+ */
+export function createLandmarkSmoother(window = 3) {
+  let buffer: HandLandmarkPoint[][] = [];
+  return (landmarks: readonly HandLandmarkPoint[] | null | undefined): HandLandmarkPoint[] | null => {
+    if (!landmarks || landmarks.length < 21) {
+      buffer = [];
+      return null;
+    }
+    buffer = [...buffer.slice(-(window - 1)), landmarks as HandLandmarkPoint[]];
+    const n = buffer.length;
+    return landmarks.map((_, i) => {
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (const set of buffer) {
+        const p = set[i];
+        if (!p) continue;
+        x += p.x;
+        y += p.y;
+        z += p.z ?? 0;
+      }
+      return { x: x / n, y: y / n, z: z / n };
+    });
+  };
+}
+
+export type HandTransition = (from: HandState, to: HandState, streakStartedAt: number | null) => void;
+
+export type TransitionDetectorOptions = {
+  /**
+   * Fired when the stable state changes. `streakStartedAt` is the time
+   * (Date.now()) of the first frame of the streak that confirmed the new
+   * state, so the caller can measure e.g. fist-start → grab in ms.
+   */
+  onTransition: HandTransition;
+  /**
+   * Current stable-frames target, read fresh on every frame — so a
+   * sensitivity change in Settings applies immediately, without recreating
+   * the detector. Defaults to 4 when not given.
+   */
+  getStableFrames?: () => number;
+  /**
+   * Pending progress: called while a new state is being confirmed
+   * (progress 0..1), and with ('NONE', 0) when nothing is pending. Used
+   * for the optimistic progress ring around the grab orb.
+   */
+  onProgress?: (state: HandState, progress: number) => void;
+};
 
 /**
  * Debounce raw per-frame states into stable transitions.
  *
- * A new non-NONE state only becomes "stable" after it repeats for
- * `stableFrames` consecutive frames (default 4). When the stable state
- * changes, `onTransition(from, to)` fires. NONE only resets the pending
- * count — it never changes the last stable state, so a dropped frame can't
- * cancel a fist that is still held.
+ * A new non-NONE state only becomes "stable" after it repeats for the
+ * current `stableFrames` consecutive frames. When the stable state changes,
+ * `onTransition(from, to)` fires. NONE only resets the pending count — it
+ * never changes the last stable state, so a dropped or ambiguous frame
+ * can't cancel a fist that is still held. That, plus the classifier's dead
+ * band, is the hysteresis: entering FIST needs 3+ curled fingers, leaving
+ * it needs 3+ straight ones, and anything in between holds the last state.
  */
-export function createTransitionDetector(
-  onTransition: HandTransition,
-  stableFrames = 4,
-): (state: HandState) => void {
+export function createTransitionDetector(options: TransitionDetectorOptions): (state: HandState) => void {
+  const { onTransition, getStableFrames, onProgress } = options;
   let stable: HandState = 'NONE';
   let pending: HandState = 'NONE';
   let pendingCount = 0;
+  let streakStartedAt: number | null = null;
+
+  const reportProgress = () => {
+    if (!onProgress) return;
+    if (pending === 'NONE') onProgress('NONE', 0);
+    else onProgress(pending, Math.min(1, pendingCount / Math.max(1, getStableFrames?.() ?? 4)));
+  };
+
+  const clearPending = () => {
+    pending = 'NONE';
+    pendingCount = 0;
+    streakStartedAt = null;
+    reportProgress();
+  };
 
   return (state: HandState) => {
     if (state === 'NONE') {
-      pending = 'NONE';
-      pendingCount = 0;
+      if (pending !== 'NONE') clearPending();
       return;
     }
     if (state === stable) {
-      pending = 'NONE';
-      pendingCount = 0;
+      if (pending !== 'NONE') clearPending();
       return;
     }
     if (state !== pending) {
       pending = state;
       pendingCount = 1;
+      streakStartedAt = Date.now();
     } else {
       pendingCount += 1;
     }
-    if (pendingCount >= stableFrames) {
+    reportProgress();
+    const target = Math.max(1, getStableFrames?.() ?? 4);
+    if (pendingCount >= target) {
       const from = stable;
+      const startedAt = streakStartedAt;
       stable = pending;
       pending = 'NONE';
       pendingCount = 0;
-      onTransition(from, stable);
+      streakStartedAt = null;
+      reportProgress();
+      onTransition(from, stable, startedAt);
     }
   };
 }

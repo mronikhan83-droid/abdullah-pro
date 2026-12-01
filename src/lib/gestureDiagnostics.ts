@@ -48,6 +48,10 @@ export type GestureDiagnostics = {
   statesFound: number;
   /** Last error string returned by the native landmarker, if any. */
   lastError: string | null;
+  /** Processed frames per second, averaged over this run (0 until measured). */
+  avgFps: number;
+  /** Last fist-start → grab time in ms (how long a grab took to confirm). */
+  grabMs: number | null;
 };
 
 let state: GestureDiagnostics = {
@@ -67,6 +71,8 @@ let state: GestureDiagnostics = {
   handsFound: 0,
   statesFound: 0,
   lastError: null,
+  avgFps: 0,
+  grabMs: null,
 };
 
 const listeners = new Set<() => void>();
@@ -120,7 +126,7 @@ export function reportCameraStatus(owner: string, status: GestureDiagnostics['ca
 export function releaseCameraStatus(owner: string): void {
   if (cameraOwner !== owner) return;
   cameraOwner = null;
-  state = { ...state, camera: 'inactive' };
+  state = { ...state, camera: 'inactive', cameraActive: false };
   emit();
 }
 
@@ -131,8 +137,12 @@ export function reportCameraError(message: string): void {
   emit();
 }
 
+/** Timestamp of the first processed frame in this run (for avgFps). */
+let firstFrameAt: number | null = null;
+
 /** Reset the per-run session fields so each camera test starts from zero. */
 export function resetGestureSession(): void {
+  firstFrameAt = null;
   state = {
     ...state,
     lastHand: 'NONE',
@@ -144,6 +154,8 @@ export function resetGestureSession(): void {
     handsFound: 0,
     statesFound: 0,
     lastError: null,
+    avgFps: 0,
+    grabMs: null,
   };
   emit();
 }
@@ -168,14 +180,28 @@ export function noteGestureFrame(
   hand: HandState,
 ): void {
   const hasHand = Array.isArray(result?.hands) && result.hands.length > 0;
+  const now = Date.now();
+  if (firstFrameAt === null) firstFrameAt = now;
+  const frames = state.frames + 1;
+  // Average processed fps over the run; only trust it after half a second,
+  // so the first few frames don't show a wild number.
+  const elapsedSec = (now - firstFrameAt) / 1000;
+  const avgFps = elapsedSec >= 0.5 ? frames / elapsedSec : state.avgFps;
   state = {
     ...state,
-    frames: state.frames + 1,
+    frames,
     handsFound: state.handsFound + (hasHand ? 1 : 0),
     statesFound: state.statesFound + (hand !== 'NONE' ? 1 : 0),
     lastHand: hand,
     lastError: result?.error ?? state.lastError,
+    avgFps: Math.round(avgFps * 10) / 10,
   };
+  emit();
+}
+
+/** Record how long a grab took, fist-start → confirmed grab, in ms. */
+export function reportGrabLatency(ms: number): void {
+  state = { ...state, grabMs: Math.max(0, Math.round(ms)) };
   emit();
 }
 

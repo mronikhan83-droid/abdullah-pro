@@ -9,18 +9,43 @@ import { useSyncExternalStore } from 'react';
  * persisted with AsyncStorage, which the app already depends on.
  */
 
+export type GestureSensitivity = 'fast' | 'balanced' | 'careful';
+
+/**
+ * How many stable frames a fist/open must hold before it counts, per
+ * sensitivity. Fast (2) feels instant but flickers more; Balanced (3) is
+ * the default; Careful (5) rarely misfires but takes a beat longer.
+ * At ~30 fps processing: Fast ≈ 66 ms, Balanced ≈ 100 ms, Careful ≈ 165 ms.
+ */
+export function stableFramesFor(sensitivity: GestureSensitivity): number {
+  switch (sensitivity) {
+    case 'fast':
+      return 2;
+    case 'careful':
+      return 5;
+    default:
+      return 3;
+  }
+}
+
 export type GestureShareState = {
   /** The video grabbed by a fist (or a long-press on Share), if any. */
   heldVideoId: string | null;
   /** Master switch from Settings. Off means the camera never starts. */
   enabled: boolean;
+  /** How eager the fist/open detector is (Settings → Gesture sensitivity). */
+  sensitivity: GestureSensitivity;
+  /** The first-time "open your hand, then make a fist" tip has been shown. */
+  tipSeen: boolean;
 };
 
 const STORAGE_KEY = 'vybe:gestureShareEnabled';
+const SENSITIVITY_KEY = 'vybe:gestureSensitivity';
+const TIP_KEY = 'vybe:gestureTipSeen';
 /** A held video expires on its own after 60 seconds. */
 const HELD_TTL_MS = 60_000;
 
-let state: GestureShareState = { heldVideoId: null, enabled: true };
+let state: GestureShareState = { heldVideoId: null, enabled: true, sensitivity: 'balanced', tipSeen: false };
 const listeners = new Set<() => void>();
 let heldTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -46,18 +71,28 @@ function clearHeldTimer() {
   }
 }
 
-/** Load the persisted setting once at startup; subscribers are notified. */
-AsyncStorage.getItem(STORAGE_KEY)
-  .then((value) => {
-    if (value === null) return;
-    const enabled = value === '1';
-    if (enabled === state.enabled) return;
-    state = { ...state, enabled };
-    if (!enabled) {
-      clearHeldTimer();
-      state = { ...state, heldVideoId: null };
+/** Load the persisted settings once at startup; subscribers are notified. */
+Promise.all([
+  AsyncStorage.getItem(STORAGE_KEY),
+  AsyncStorage.getItem(SENSITIVITY_KEY),
+  AsyncStorage.getItem(TIP_KEY),
+])
+  .then(([enabledValue, sensitivityValue, tipValue]) => {
+    let next = state;
+    if (enabledValue !== null) {
+      const enabled = enabledValue === '1';
+      next = { ...next, enabled };
+      if (!enabled) next = { ...next, heldVideoId: null };
     }
-    emit();
+    if (sensitivityValue === 'fast' || sensitivityValue === 'balanced' || sensitivityValue === 'careful') {
+      next = { ...next, sensitivity: sensitivityValue };
+    }
+    if (tipValue === '1') next = { ...next, tipSeen: true };
+    if (next !== state) {
+      if (!next.enabled) clearHeldTimer();
+      state = next;
+      emit();
+    }
   })
   .catch(() => {});
 
@@ -100,6 +135,35 @@ export async function setGestureShareEnabled(enabled: boolean): Promise<void> {
   }
 }
 
+/** Change the detector sensitivity (Settings). Persisted; default balanced. */
+export async function setGestureSensitivity(sensitivity: GestureSensitivity): Promise<void> {
+  if (sensitivity === state.sensitivity) return;
+  state = { ...state, sensitivity };
+  emit();
+  try {
+    await AsyncStorage.setItem(SENSITIVITY_KEY, sensitivity);
+  } catch {
+    // Persistence is best-effort; the in-memory setting still applies.
+  }
+}
+
+/** Remember that the first-time gesture tip has been shown (once ever). */
+export async function markGestureTipSeen(): Promise<void> {
+  if (state.tipSeen) return;
+  state = { ...state, tipSeen: true };
+  emit();
+  try {
+    await AsyncStorage.setItem(TIP_KEY, '1');
+  } catch {
+    // Persistence is best-effort; the in-memory setting still applies.
+  }
+}
+
 export function useGestureShare(): GestureShareState {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** Current sensitivity, for code that reads it outside React (e.g. the frame detector). */
+export function getGestureSensitivity(): GestureSensitivity {
+  return state.sensitivity;
 }

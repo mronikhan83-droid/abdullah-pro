@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 
 import { HandDetector } from './HandDetector';
-import { clearHeld, useGestureShare } from '@/lib/gestureShare';
-import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
+import { ReleaseOrb, type ReleasePhase } from './GestureOrb';
+import { clearHeld, getGestureSensitivity, grabVideo, stableFramesFor, useGestureShare } from '@/lib/gestureShare';
+import { reportGrabLatency, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { createTransitionDetector, type HandState } from '@/lib/handGesture';
 import { colors, radius } from '@/lib/theme';
+import type { Message } from '@/lib/types';
 
 /**
  * Listens for the grab/release gestures and translates them into callbacks.
@@ -16,29 +19,52 @@ import { colors, radius } from '@/lib/theme';
  * turning the feature off in Settings guarantees the camera never starts.
  * Only one listener is ever active at a time (the active video, or the open
  * chat while a video is held), so only one camera runs at once.
+ *
+ * `standby` keeps the camera session warm on a neighbouring video
+ * (mounted, not active) so switching videos doesn't stop and restart the
+ * session — the camera only binds while `active`, so this never runs two
+ * cameras at once.
  */
 export function HandGestureListener({
   active,
+  standby,
   onGrab,
   onRelease,
+  onGrabProgress,
 }: {
   active: boolean;
+  standby?: boolean;
   onGrab?: () => void;
   onRelease?: () => void;
+  /** Pending fist progress 0..1 (for the optimistic ring on the video). */
+  onGrabProgress?: (progress: number) => void;
 }) {
   const { enabled } = useGestureShare();
   // The transition detector is created once (lazy useState init) so its
   // frame-streak state survives re-renders. It closes over the first-render
-  // callbacks, which is safe here: the video grab only needs the video id
-  // (stable per post), and the chat release is guarded by the 3-second
-  // timer in useHeldRelease, so a stale call cannot double-send.
+  // callbacks, which is safe here: onGrab only needs the video id (stable
+  // per post), onGrabProgress is a stable setState, and onRelease is the
+  // ref-guarded release below, so a stale call cannot double-send.
+  // Sensitivity is read through the store (getGestureSensitivity), not a
+  // ref, so a change in Settings applies on the very next frame.
   const [detector] = useState(() =>
-    // 3 stable frames (~150 ms at 20 fps) before a transition fires: fast
-    // enough to feel instant, still guarded against a one-frame flicker.
-    createTransitionDetector((from, to) => {
-      if (from === 'OPEN' && to === 'FIST') onGrab?.();
-      else if (from === 'FIST' && to === 'OPEN') onRelease?.();
-    }, 3),
+    createTransitionDetector({
+      onTransition: (from, to, streakStartedAt) => {
+        if (from === 'OPEN' && to === 'FIST') {
+          if (streakStartedAt != null) {
+            reportGrabLatency(Date.now() - streakStartedAt);
+          }
+          onGrab?.();
+        } else if (from === 'FIST' && to === 'OPEN') {
+          onRelease?.();
+        }
+      },
+      getStableFrames: () => stableFramesFor(getGestureSensitivity()),
+      onProgress: (state, progress) => {
+        if (state === 'FIST') onGrabProgress?.(progress);
+        else onGrabProgress?.(0);
+      },
+    }),
   );
 
   const handleState = useCallback(
@@ -49,7 +75,7 @@ export function HandGestureListener({
   );
 
   if (!enabled) return null;
-  return <HandDetector active={active} onState={handleState} />;
+  return <HandDetector active={active} standby={standby} onState={handleState} />;
 }
 
 /** Small lime pill over a video while that video is held. */
@@ -88,6 +114,32 @@ export function HandSeenIndicator({ active }: { active: boolean }) {
 }
 
 /**
+ * Corner dot that says the tracker sees the user, on the video and in the
+ * chat. Dimmed while the camera runs with no hand in view, a lime ring
+ * when a hand is found, filled lime when it's a fist. Small and always in
+ * the same corner, so the user can tell at a glance whether they are
+ * being tracked.
+ */
+export function HandStatusDot({ active, style }: { active: boolean; style?: ViewStyle }) {
+  const { enabled } = useGestureShare();
+  const { lastHand } = useGestureDiagnostics();
+  if (!active || !enabled) return null;
+  const fist = lastHand === 'FIST';
+  const seen = lastHand !== 'NONE';
+  return (
+    <View pointerEvents="none" style={[styles.dotWrap, style]}>
+      <View style={[styles.dot, fist ? styles.dotFist : seen ? styles.dotSeen : styles.dotIdle]}>
+        <Ionicons
+          name="hand-left-outline"
+          size={15}
+          color={fist ? colors.limeText : seen ? colors.lime : colors.textMuted}
+        />
+      </View>
+    </View>
+  );
+}
+
+/**
  * Tiny debug line on the active video: camera state and the per-step frame
  * counters. Unlike the HandSeenIndicator (hidden until a hand is seen),
  * this always shows while the camera should be running, so a dead tracker
@@ -109,92 +161,100 @@ export function CameraDebugBadge({ active }: { active: boolean }) {
 }
 
 /**
- * The 3-second "Sending…" window after a release.
+ * Send the held video immediately when the hand opens (or Send is tapped).
  *
- * Call `release()` to start it; `undo()` cancels it. If the window runs out,
- * `send(videoId)` is called and the held video is cleared. If sending fails,
- * the video stays held so the user can try again.
+ * No waiting window: the moment `release()` runs, the held video is
+ * cleared and the message is sent. A second release while one is in
+ * flight is ignored (sendingRef), so the video can never be sent twice.
+ * If sending fails, the video is held again so the user can try again —
+ * `send()` itself already shows the error, so this hook never throws.
+ *
+ * `phase` drives the release orb in the banner: 'flying' while the send
+ * is in flight, 'burst' once the message is saved (the card springs in
+ * behind the burst), back to 'idle' after.
  */
-export function useHeldRelease(send: (videoId: string) => Promise<void>) {
+export function useHeldRelease(
+  send: (videoId: string) => Promise<Message | null>,
+  onSent: (saved: Message) => void,
+) {
   const { heldVideoId } = useGestureShare();
-  const [sending, setSending] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sendRef = useRef(send);
+  const [phase, setPhase] = useState<ReleasePhase>('idle');
+  const sendingRef = useRef(false);
   const heldRef = useRef(heldVideoId);
+  const sendRef = useRef(send);
+  const onSentRef = useRef(onSent);
+  const burstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     sendRef.current = send;
+    onSentRef.current = onSent;
     heldRef.current = heldVideoId;
   });
 
   useEffect(
     () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
+      if (burstTimer.current !== null) clearTimeout(burstTimer.current);
     },
     [],
   );
 
-  const release = useCallback(() => {
+  const release = useCallback(async () => {
     const videoId = heldRef.current;
-    if (!videoId || sending || timer.current !== null) return;
-    setSending(true);
-    timer.current = setTimeout(async () => {
-      timer.current = null;
-      // The hold may have expired (60 s) while the window was open.
-      if (heldRef.current !== videoId) {
-        setSending(false);
+    if (!videoId || sendingRef.current) return;
+    sendingRef.current = true;
+    setPhase('flying');
+    // The hold clears the moment sending starts — not after a wait.
+    clearHeld();
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    try {
+      const saved = await sendRef.current(videoId);
+      if (!saved) {
+        // send() already showed the error; hold the video again.
+        setPhase('idle');
+        grabVideo(videoId);
         return;
       }
-      try {
-        await sendRef.current(videoId);
-        clearHeld();
-      } catch {
-        // send() already surfaced the error; keep the video held.
-      } finally {
-        setSending(false);
-      }
-    }, 3000);
-  }, [sending]);
-
-  const undo = useCallback(() => {
-    if (timer.current !== null) {
-      clearTimeout(timer.current);
-      timer.current = null;
+      onSentRef.current(saved);
+      setPhase('burst');
+      burstTimer.current = setTimeout(() => setPhase('idle'), 400);
+    } catch {
+      // Unexpected failure (send() itself never throws): keep the hold.
+      setPhase('idle');
+      grabVideo(videoId);
+    } finally {
+      sendingRef.current = false;
     }
-    setSending(false);
   }, []);
 
-  return { sending, release, undo };
+  return { phase, release };
 }
 
-/** Banner above the chat composer while a video is held. */
+/**
+ * Banner above the chat composer while a video is held.
+ *
+ * The glowing orb sits at the left while the video is held; when the hand
+ * opens (or Send is tapped) it flies up toward the new message and bursts
+ * once the message is saved. Send also sends immediately. The buttons hide
+ * while a send is in flight.
+ */
 export function HeldBanner({
   heldVideoId,
-  sending,
+  phase,
   onSend,
   onClose,
-  onUndo,
 }: {
   heldVideoId: string | null;
-  sending: boolean;
+  phase: ReleasePhase;
   onSend: () => void;
   onClose: () => void;
-  onUndo: () => void;
 }) {
-  if (!heldVideoId && !sending) return null;
+  if (!heldVideoId && phase === 'idle') return null;
   return (
     <View style={styles.banner}>
-      <Ionicons name="hand-left-outline" size={18} color={colors.lime} />
-      {sending ? (
+      <ReleaseOrb phase={phase} />
+      <Text style={[styles.bannerText, { flex: 1 }]}>Video held — open your hand to send</Text>
+      {phase === 'idle' ? (
         <>
-          <Text style={styles.bannerText}>Sending…</Text>
-          <Pressable onPress={onUndo} hitSlop={8} style={styles.undoBtn}>
-            <Text style={styles.undoText}>Undo</Text>
-          </Pressable>
-        </>
-      ) : (
-        <>
-          <Text style={[styles.bannerText, { flex: 1 }]}>Video held — open your hand to send</Text>
           <Pressable onPress={onSend} style={styles.sendBtn}>
             <Text style={styles.sendText}>Send</Text>
           </Pressable>
@@ -202,7 +262,7 @@ export function HeldBanner({
             <Ionicons name="close" size={18} color={colors.textMuted} />
           </Pressable>
         </>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -237,6 +297,19 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   seenText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
+  dotWrap: { position: 'absolute', top: 56, right: 12, zIndex: 5 },
+  dot: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(11, 11, 16, 0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dotIdle: { borderColor: colors.textMuted, opacity: 0.6 },
+  dotSeen: { borderColor: colors.lime },
+  dotFist: { backgroundColor: colors.lime, borderColor: colors.lime },
   debugWrap: { position: 'absolute', top: 152, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
   debugText: {
     color: 'rgba(255,255,255,0.7)',
@@ -264,7 +337,5 @@ const styles = StyleSheet.create({
   bannerText: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
   sendBtn: { backgroundColor: colors.lime, borderRadius: radius.pill, paddingHorizontal: 16, paddingVertical: 8 },
   sendText: { color: colors.limeText, fontSize: 14, fontWeight: '800' },
-  undoBtn: { paddingHorizontal: 8, paddingVertical: 6 },
-  undoText: { color: colors.lime, fontSize: 14, fontWeight: '700' },
   closeBtn: { padding: 2 },
 });

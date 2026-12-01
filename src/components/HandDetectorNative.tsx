@@ -12,7 +12,7 @@ import {
 import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
-import { classifyHand } from '@/lib/handGesture';
+import { classifyHand, createLandmarkSmoother } from '@/lib/handGesture';
 import {
   noteGestureFrame,
   releaseCameraStatus,
@@ -50,19 +50,30 @@ import type { HandDetectorProps } from './HandDetector';
  * the generated Kotlin at prebuild time (app.json), so the init options are
  * empty.
  */
-/** Process at most one frame every 50 ms (~20 fps) to save battery. */
-const FRAME_INTERVAL_MS = 50;
+/**
+ * Adaptive frame-processing rate. The camera itself runs at up to 30 fps,
+ * but the expensive part (the MediaPipe plugin call) is throttled: while no
+ * hand is in view it runs at 10 fps to save battery, and the moment a hand
+ * appears it runs at full speed (~30 fps) so a fist is confirmed fast.
+ * The rate is a shared value so the worklet reads the current one.
+ */
+const FRAME_INTERVAL_IDLE_MS = 100;
+const FRAME_INTERVAL_ACTIVE_MS = 33;
 
 /** Last time a worklet error was reported (module-level throttle, see below). */
 let lastWorkletErrorAt = 0;
 
-export default function HandDetectorNative({ active, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
+export default function HandDetectorNative({ active, standby, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
   const device = useCameraDevice('front');
   const { hasPermission, requestPermission } = useCameraPermission();
   const [failed, setFailed] = useState(false);
   const lastProcessed = useSharedValue(0);
-  // Small format for the hand tracker (~640x480, ~15 fps): the detector
-  // only needs small frames, and a small format keeps detection fast.
+  const frameInterval = useSharedValue(FRAME_INTERVAL_IDLE_MS);
+  // Small format for the hand tracker (~640x480, up to 30 fps): the
+  // detector only needs small frames, and a small format keeps detection
+  // fast. The fps target is 30 so a fist is confirmed in ~100 ms with the
+  // Balanced sensitivity (3 stable frames); Math.min clamps it to what the
+  // phone's format actually supports.
   //
   // NOTE (2026-12-01): this format is REQUIRED, not optional. The Camera
   // used to pass fps={30} with no format, and the session died on launch
@@ -74,7 +85,7 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
   // videoHdr and videoBitRate are not used). When no format matches, fps
   // is not sent either, so the Camera falls back to its default format
   // instead of throwing.
-  const format = useCameraFormat(device, [{ videoResolution: { width: 640, height: 480 } }, { fps: 15 }]);
+  const format = useCameraFormat(device, [{ videoResolution: { width: 640, height: 480 } }, { fps: 30 }]);
   // Frames the worklet received (any frame at all). Reported to the
   // diagnostics ~once a second so the Settings test can tell "the worklet
   // never runs" (seen 0) from "the plugin call fails" (seen grows, processed 0).
@@ -99,10 +110,16 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
   // The worklet bridge is created once (lazy useState init). It closes over
   // the first-render `onState`, which is safe here: the caller (GestureShare)
   // passes a stable callback, so the first-render one stays current.
+  // Landmarks are smoothed over the last 3 frames before classification
+  // (see handGesture.ts), and the processing rate adapts: a hand in view
+  // means full speed, no hand means the slow idle rate.
+  const [smoother] = useState(() => createLandmarkSmoother(3));
   const [handleResult] = useState(() =>
     Worklets.createRunOnJS((result: HandDetectionResult | null | undefined) => {
       const hand = result?.hands?.[0];
-      const handState = hand ? classifyHand(hand) : 'NONE';
+      frameInterval.value = hand ? FRAME_INTERVAL_ACTIVE_MS : FRAME_INTERVAL_IDLE_MS;
+      const smoothed = smoother(hand ?? null);
+      const handState = smoothed ? classifyHand(smoothed) : 'NONE';
       // Phone-only diagnostics (see gestureDiagnostics.ts): no adb here.
       noteGestureFrame(result, handState);
       onState(handState);
@@ -184,7 +201,11 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
       instanceId,
       !active ? 'inactive' : device == null ? 'no-device' : plugin == null && !noProcessor ? 'no-plugin' : 'mounted',
     );
-    updateGestureDiagnostics({ cameraActive: active });
+    // Only the active instance may claim the camera is running: a standby
+    // neighbour setting cameraActive=false would overwrite the active
+    // one's true. The cleanup below (releaseCameraStatus) clears it when
+    // the owner goes away.
+    if (active) updateGestureDiagnostics({ cameraActive: true });
     return () => releaseCameraStatus(instanceId);
   }, [active, device, plugin, noProcessor, instanceId]);
 
@@ -250,7 +271,9 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
         seenTotal.value += 1;
         if (seenTotal.value % 30 === 0) reportSeen(seenTotal.value);
         if (plugin == null) return;
-        if (frame.timestamp - lastProcessed.value < FRAME_INTERVAL_MS) return;
+        // Adaptive throttle (see FRAME_INTERVAL_* above): slow while no
+        // hand is in view, full speed once one appears.
+        if (frame.timestamp - lastProcessed.value < frameInterval.value) return;
         lastProcessed.value = frame.timestamp;
         const result = plugin.call(frame) as HandDetectionResult | null | undefined;
         handleResult(result);
@@ -262,7 +285,7 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
         reportWorkletError(message);
       }
     },
-    [plugin, handleResult, reportWorkletError, reportSeen],
+    [plugin, handleResult, reportWorkletError, reportSeen, frameInterval],
   );
 
   // Full camera-session error for the on-screen diagnostics. Previously
@@ -278,7 +301,10 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
     setFailed(true);
   };
 
-  if (!active || !hasPermission || !device || (!noProcessor && plugin == null)) return null;
+  // A standby neighbour still mounts its Camera (isActive=false, processor
+  // attached but idle) so switching to it only starts the session instead
+  // of building a new one. Only an active instance binds the camera.
+  if ((!active && !standby) || !hasPermission || !device || (!noProcessor && plugin == null)) return null;
 
   return (
     <View pointerEvents="none" style={preview ? styles.preview : styles.hidden}>
@@ -292,7 +318,7 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
           ? {}
           : {
               format,
-              fps: format ? Math.min(15, format.maxFps) : undefined,
+              fps: format ? Math.min(30, format.maxFps) : undefined,
               pixelFormat: 'rgb' as const,
               frameProcessor,
               photo: false,

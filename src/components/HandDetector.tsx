@@ -20,6 +20,13 @@ export type HandDetectorProps = {
    * black, the session itself never starts.
    */
   noProcessor?: boolean;
+  /**
+   * Keep the camera session warm without running it: the view mounts with
+   * isActive=false and the frame processor attached but idle, so switching
+   * to this video starts the session instead of building a new one. Used
+   * for the feed's neighbouring videos; only the active one ever binds.
+   */
+  standby?: boolean;
 };
 
 /**
@@ -32,7 +39,7 @@ export type HandDetectorProps = {
  * component renders nothing and reports itself unavailable once, so the
  * camera-less fallback (long-press Share, then Send) keeps working.
  */
-export function HandDetector({ active, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
+export function HandDetector({ active, standby, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
   const unavailableReported = useRef(false);
 
   useEffect(() => {
@@ -48,5 +55,5 @@ export function HandDetector({ active, onState, onUnavailable, preview, noProces
   // require never runs, so the vision-camera native code is never loaded.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const NativeDetector = require('./HandDetectorNative').default as React.ComponentType<HandDetectorProps>;
-  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} preview={preview} noProcessor={noProcessor} />;
+  return <NativeDetector active={active} standby={standby} onState={onState} onUnavailable={onUnavailable} preview={preview} noProcessor={noProcessor} />;
 }
