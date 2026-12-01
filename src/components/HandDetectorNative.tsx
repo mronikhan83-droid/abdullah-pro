@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   Camera,
@@ -12,7 +12,14 @@ import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
 import { classifyHand } from '@/lib/handGesture';
-import { noteGestureFrame, reportGestureError, updateGestureDiagnostics } from '@/lib/gestureDiagnostics';
+import {
+  noteGestureFrame,
+  releaseCameraStatus,
+  reportCameraStatus,
+  reportFramesSeen,
+  reportGestureError,
+  updateGestureDiagnostics,
+} from '@/lib/gestureDiagnostics';
 import type { HandDetectionResult } from 'expo-vision-camera-v4-mediapipe';
 import type { HandDetectorProps } from './HandDetector';
 
@@ -47,11 +54,19 @@ const FRAME_INTERVAL_MS = 50;
 /** Last time a worklet error was reported (module-level throttle, see below). */
 let lastWorkletErrorAt = 0;
 
-export default function HandDetectorNative({ active, onState, onUnavailable }: HandDetectorProps) {
+export default function HandDetectorNative({ active, onState, onUnavailable, preview }: HandDetectorProps) {
   const device = useCameraDevice('front');
   const { hasPermission, requestPermission } = useCameraPermission();
   const [failed, setFailed] = useState(false);
   const lastProcessed = useSharedValue(0);
+  // Frames the worklet received (any frame at all). Reported to the
+  // diagnostics ~once a second so the Settings test can tell "the worklet
+  // never runs" (seen 0) from "the plugin call fails" (seen grows, processed 0).
+  const seenTotal = useSharedValue(0);
+  // Instance id for the camera-status ownership in gestureDiagnostics: the
+  // feed mounts several detectors at once, and only the mounted one's row
+  // may stand.
+  const instanceId = useId();
 
   // The native plugin instance, created once. initFrameProcessorPlugin
   // returns undefined when the native plugin was not registered (or throws
@@ -100,16 +115,20 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
     updateGestureDiagnostics({ plugin: plugin ? 'ready' : 'missing' });
   }, [plugin]);
 
-  // Report whether the invisible camera view is actually mounted, and why
-  // not. "Frames processed: 0" with plugin ready + permission granted means
-  // the camera never mounted (no front device found, or the video is not
-  // the active one) or the worklet dies before the plugin call — this row
-  // tells which one, on the phone, without adb.
+  // Report whether the camera view is actually mounted, and why not.
+  // "Frames processed: 0" with plugin ready + permission granted means the
+  // camera never mounted (no front device found, or the video is not the
+  // active one) or the worklet dies before the plugin call — this row tells
+  // which one, on the phone, without adb. Ownership matters: the feed
+  // mounts several detectors at once, so an inactive neighbour must not
+  // overwrite the active one's 'mounted' row.
   useEffect(() => {
-    updateGestureDiagnostics({
-      camera: !active ? 'inactive' : device == null ? 'no-device' : plugin == null ? 'no-plugin' : 'mounted',
-    });
-  }, [active, device, plugin]);
+    reportCameraStatus(
+      instanceId,
+      !active ? 'inactive' : device == null ? 'no-device' : plugin == null ? 'no-plugin' : 'mounted',
+    );
+    return () => releaseCameraStatus(instanceId);
+  }, [active, device, plugin, instanceId]);
 
   // Ask for permission once, when the detector becomes active.
   useEffect(() => {
@@ -142,6 +161,15 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
     if (unavailable) onUnavailable?.();
   }, [unavailable, onUnavailable]);
 
+  // Reports how many frames the worklet received (cumulative). Called from
+  // the worklet about once a second (every 30th frame), so the bridge stays
+  // quiet while the count still proves the worklet is alive.
+  const [reportSeen] = useState(() =>
+    Worklets.createRunOnJS((total: number) => {
+      reportFramesSeen(total);
+    }),
+  );
+
   const frameProcessor = useFrameProcessor(
     (frame: Frame) => {
       'worklet';
@@ -151,6 +179,11 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
       // shown anywhere. Any failure is now reported to the on-screen
       // diagnostics instead of vanishing.
       try {
+        // Count every frame first, before the plugin check and the throttle:
+        // this is the step that separates "the worklet never runs" (seen 0)
+        // from "the plugin call fails" (seen grows, processed stays 0).
+        seenTotal.value += 1;
+        if (seenTotal.value % 30 === 0) reportSeen(seenTotal.value);
         if (plugin == null) return;
         if (frame.timestamp - lastProcessed.value < FRAME_INTERVAL_MS) return;
         lastProcessed.value = frame.timestamp;
@@ -164,13 +197,13 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
         reportWorkletError(message);
       }
     },
-    [plugin, handleResult, reportWorkletError],
+    [plugin, handleResult, reportWorkletError, reportSeen],
   );
 
   if (!active || !hasPermission || !device || plugin == null) return null;
 
   return (
-    <View pointerEvents="none" style={styles.hidden}>
+    <View pointerEvents="none" style={preview ? styles.preview : styles.hidden}>
       <Camera
         device={device}
         isActive={active}
@@ -190,4 +223,7 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
 const styles = StyleSheet.create({
   // Invisible 1×1 surface: frames still flow, nothing is shown.
   hidden: { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden' },
+  // Visible preview used by the Settings camera test: same camera and frame
+  // processor, only the surface is shown.
+  preview: { width: '100%', height: 220, borderRadius: 12, overflow: 'hidden', backgroundColor: '#000' },
 });

@@ -10,6 +10,8 @@ export type HandDetectorProps = {
   onState: (state: HandState) => void;
   /** Called once when hand tracking is unavailable (unsupported platform, no permission, tracker failure). */
   onUnavailable?: () => void;
+  /** Show the camera surface instead of the invisible 1×1 view (Settings test). */
+  preview?: boolean;
 };
 
 /**
@@ -22,7 +24,7 @@ export type HandDetectorProps = {
  * component renders nothing and reports itself unavailable once, so the
  * camera-less fallback (long-press Share, then Send) keeps working.
  */
-export function HandDetector({ active, onState, onUnavailable }: HandDetectorProps) {
+export function HandDetector({ active, onState, onUnavailable, preview }: HandDetectorProps) {
   const unavailableReported = useRef(false);
 
   useEffect(() => {
@@ -38,5 +40,5 @@ export function HandDetector({ active, onState, onUnavailable }: HandDetectorPro
   // require never runs, so the vision-camera native code is never loaded.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const NativeDetector = require('./HandDetectorNative').default as React.ComponentType<HandDetectorProps>;
-  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} />;
+  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} preview={preview} />;
 }

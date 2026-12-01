@@ -88,6 +88,27 @@ export function HandSeenIndicator({ active }: { active: boolean }) {
 }
 
 /**
+ * Tiny debug line on the active video: camera state and the per-step frame
+ * counters. Unlike the HandSeenIndicator (hidden until a hand is seen),
+ * this always shows while the camera should be running, so a dead tracker
+ * is visible on the video itself — "cam: inactive · 0 seen · 0 proc" means
+ * the camera never started, "30 seen · 0 proc" means frames arrive but the
+ * plugin call fails.
+ */
+export function CameraDebugBadge({ active }: { active: boolean }) {
+  const { enabled } = useGestureShare();
+  const { camera, framesSeen, frames } = useGestureDiagnostics();
+  if (!active || !enabled) return null;
+  return (
+    <View pointerEvents="none" style={styles.debugWrap}>
+      <Text style={styles.debugText}>
+        cam: {camera} · {framesSeen} seen · {frames} proc
+      </Text>
+    </View>
+  );
+}
+
+/**
  * The 3-second "Sending…" window after a release.
  *
  * Call `release()` to start it; `undo()` cancels it. If the window runs out,
@@ -216,6 +237,17 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   seenText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
+  debugWrap: { position: 'absolute', top: 152, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
+  debugText: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 11,
+    fontWeight: '600',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
