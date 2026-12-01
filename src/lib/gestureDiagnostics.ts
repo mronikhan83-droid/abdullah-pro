@@ -24,6 +24,20 @@ export type GestureDiagnostics = {
   camera: 'unknown' | 'mounted' | 'inactive' | 'no-device' | 'no-plugin';
   /** Last hand state reported by the detector. */
   lastHand: HandState;
+  /** Whether the Camera's onInitialized fired (the session actually started). */
+  initialized: boolean;
+  /** Full onError payload (code + message), if the camera reported one. */
+  cameraError: string | null;
+  /** What isActive was set to on the mounted Camera. */
+  cameraActive: boolean;
+  /** Chosen front device: name (id) · position · hardwareLevel. */
+  deviceInfo: string | null;
+  /** Every device VisionCamera sees (count + names). */
+  devicesInfo: string | null;
+  /** Format info of the chosen device (count + best photo size). */
+  formatInfo: string | null;
+  /** Camera permission status straight from VisionCamera (not expo-camera). */
+  visionPermission: string;
   /** Frames the worklet received (any frame at all, before the throttle). */
   framesSeen: number;
   /** Frames the detector has processed (plugin.call completed). */
@@ -41,6 +55,13 @@ let state: GestureDiagnostics = {
   permission: 'unknown',
   camera: 'unknown',
   lastHand: 'NONE',
+  initialized: false,
+  cameraError: null,
+  cameraActive: false,
+  deviceInfo: null,
+  devicesInfo: null,
+  formatInfo: null,
+  visionPermission: 'unknown',
   framesSeen: 0,
   frames: 0,
   handsFound: 0,
@@ -100,6 +121,30 @@ export function releaseCameraStatus(owner: string): void {
   if (cameraOwner !== owner) return;
   cameraOwner = null;
   state = { ...state, camera: 'inactive' };
+  emit();
+}
+
+/** Record a camera session error (first one wins per run). */
+export function reportCameraError(message: string): void {
+  if (state.cameraError !== null) return;
+  state = { ...state, cameraError: message };
+  emit();
+}
+
+/** Reset the per-run session fields so each camera test starts from zero. */
+export function resetGestureSession(): void {
+  state = {
+    ...state,
+    lastHand: 'NONE',
+    initialized: false,
+    cameraError: null,
+    cameraActive: false,
+    framesSeen: 0,
+    frames: 0,
+    handsFound: 0,
+    statesFound: 0,
+    lastError: null,
+  };
   emit();
 }
 

@@ -12,6 +12,14 @@ export type HandDetectorProps = {
   onUnavailable?: () => void;
   /** Show the camera surface instead of the invisible 1×1 view (Settings test). */
   preview?: boolean;
+  /**
+   * Preview-only mode: run the camera with no frame processor, no fps and
+   * no pixelFormat — the bare `<Camera device isActive />` from the v4
+   * troubleshooting guide. If the preview appears here, the camera session
+   * works and the problem is the frame processor / worklets; if it stays
+   * black, the session itself never starts.
+   */
+  noProcessor?: boolean;
 };
 
 /**
@@ -24,7 +32,7 @@ export type HandDetectorProps = {
  * component renders nothing and reports itself unavailable once, so the
  * camera-less fallback (long-press Share, then Send) keeps working.
  */
-export function HandDetector({ active, onState, onUnavailable, preview }: HandDetectorProps) {
+export function HandDetector({ active, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
   const unavailableReported = useRef(false);
 
   useEffect(() => {
@@ -40,5 +48,5 @@ export function HandDetector({ active, onState, onUnavailable, preview }: HandDe
   // require never runs, so the vision-camera native code is never loaded.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const NativeDetector = require('./HandDetectorNative').default as React.ComponentType<HandDetectorProps>;
-  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} preview={preview} />;
+  return <NativeDetector active={active} onState={onState} onUnavailable={onUnavailable} preview={preview} noProcessor={noProcessor} />;
 }

@@ -9,7 +9,7 @@ import { Avatar, Header, IconButton, type IconName } from '@/components/ui';
 import { HandDetector } from '@/components/HandDetector';
 import { Alert } from '@/lib/alert';
 import { setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
-import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
+import { resetGestureSession, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { signOut as logOut } from '@/lib/api';
 import { colors, radius } from '@/lib/theme';
 import { useAuth } from '@/providers/AuthProvider';
@@ -137,35 +137,79 @@ function DiagRow({ label, value }: { label: string; value: string }) {
  * the plugin/camera/model is broken or the feed wiring is. This box runs
  * the same front camera + frame processor right here in Settings
  * (isActive forced on, no video screen, no focus, no gesture switch), with
- * a live preview and the per-step counters underneath:
- * - Frames seen 0 → the worklet never runs / the camera never starts.
- * - Frames seen grows, Frames processed 0 → frames arrive but the plugin
- *   call fails (see Error).
- * - Hands found / States found grow → detection works; the problem is the
- *   feed wiring, not the tracker.
+ * a live preview and the per-step counters underneath.
+ *
+ * Two modes, to split the failure in half:
+ * - "Test camera": full tracker (frame processor on). Frames seen 0 → the
+ *   worklet never runs / the camera never starts. Frames seen grows,
+ *   Frames processed 0 → frames arrive but the plugin call fails (see
+ *   Error). Hands found / States found grow → detection works; the problem
+ *   is the feed wiring, not the tracker.
+ * - "Preview only": bare `<Camera device isActive />` — no frame
+ *   processor, no fps, no pixelFormat (the v4 troubleshooting guide's
+ *   black-screen test). If the preview appears here, the camera session
+ *   works and the problem is the frame processor / worklets; if it stays
+ *   black, the session itself never starts (see Initialized / Camera error).
+ * Each run starts from zero (resetGestureSession) so the numbers belong to
+ * this run only.
  */
+type TestMode = 'off' | 'test' | 'preview';
+
 function CameraTestBox() {
-  const [testing, setTesting] = useState(false);
+  const [mode, setMode] = useState<TestMode>('off');
   const diag = useGestureDiagnostics();
+
+  const startMode = (next: TestMode) => {
+    if (next === mode) {
+      setMode('off');
+      return;
+    }
+    resetGestureSession();
+    setMode(next);
+  };
+
   return (
     <View style={styles.testBox}>
-      <Pressable onPress={() => setTesting((t) => !t)} style={styles.testBtn}>
-        <Ionicons name={testing ? 'stop-circle-outline' : 'camera-outline'} size={16} color={colors.limeText} />
-        <Text style={styles.testBtnText}>{testing ? 'Stop test' : 'Test camera'}</Text>
-      </Pressable>
-      {testing ? (
+      <View style={styles.testBtnRow}>
+        <Pressable
+          onPress={() => startMode('test')}
+          style={[styles.testBtn, { flex: 1 }, mode === 'test' && styles.testBtnActive]}
+        >
+          <Ionicons name="camera-outline" size={16} color={mode === 'test' ? colors.limeText : colors.text} />
+          <Text style={[styles.testBtnText, mode !== 'test' && { color: colors.text }]}>Test camera</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => startMode('preview')}
+          style={[styles.testBtn, { flex: 1 }, mode === 'preview' && styles.testBtnActive]}
+        >
+          <Ionicons name="eye-outline" size={16} color={mode === 'preview' ? colors.limeText : colors.text} />
+          <Text style={[styles.testBtnText, mode !== 'preview' && { color: colors.text }]}>Preview only</Text>
+        </Pressable>
+      </View>
+      {mode !== 'off' ? (
         <>
           <View style={styles.testPreview}>
-            <HandDetector active onState={() => {}} preview />
+            <HandDetector active onState={() => {}} preview noProcessor={mode === 'preview'} />
           </View>
+          <DiagRow label="Initialized" value={diag.initialized ? 'yes' : 'no'} />
           <DiagRow label="Camera" value={diag.camera} />
+          <DiagRow label="isActive" value={String(diag.cameraActive)} />
+          <DiagRow label="Device" value={diag.deviceInfo ?? '—'} />
+          <DiagRow label="Devices" value={diag.devicesInfo ?? '—'} />
+          <DiagRow label="Format" value={diag.formatInfo ?? '—'} />
+          <DiagRow label="Vision permission" value={diag.visionPermission} />
           <DiagRow label="Frames seen" value={String(diag.framesSeen)} />
           <DiagRow label="Frames processed" value={String(diag.frames)} />
           <DiagRow label="Hands found" value={String(diag.handsFound)} />
           <DiagRow label="States found" value={String(diag.statesFound)} />
           <DiagRow label="Last hand seen" value={diag.lastHand} />
+          {diag.cameraError ? <DiagRow label="Camera error" value={diag.cameraError} /> : null}
           {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
-          <Text style={styles.diagHint}>Show your open hand to the front camera, then make a fist.</Text>
+          <Text style={styles.diagHint}>
+            {mode === 'preview'
+              ? 'Preview only: no frame processor — frame counters stay 0 by design. If the preview shows your face, the camera session works.'
+              : 'Show your open hand to the front camera, then make a fist.'}
+          </Text>
         </>
       ) : null}
     </View>
@@ -189,15 +233,17 @@ const styles = StyleSheet.create({
   diagValue: { color: colors.text, fontSize: 13, fontWeight: '600' },
   diagHint: { color: colors.textMuted, fontSize: 12, marginTop: 8 },
   testBox: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
+  testBtnRow: { flexDirection: 'row', gap: 8 },
   testBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: colors.lime,
+    backgroundColor: colors.surfaceAlt,
     borderRadius: radius.pill,
     paddingVertical: 9,
   },
+  testBtnActive: { backgroundColor: colors.lime },
   testBtnText: { color: colors.limeText, fontSize: 14, fontWeight: '800' },
   testPreview: { marginTop: 10, marginBottom: 6 },
 });

@@ -15,6 +15,7 @@ import { classifyHand } from '@/lib/handGesture';
 import {
   noteGestureFrame,
   releaseCameraStatus,
+  reportCameraError,
   reportCameraStatus,
   reportFramesSeen,
   reportGestureError,
@@ -54,7 +55,7 @@ const FRAME_INTERVAL_MS = 50;
 /** Last time a worklet error was reported (module-level throttle, see below). */
 let lastWorkletErrorAt = 0;
 
-export default function HandDetectorNative({ active, onState, onUnavailable, preview }: HandDetectorProps) {
+export default function HandDetectorNative({ active, onState, onUnavailable, preview, noProcessor }: HandDetectorProps) {
   const device = useCameraDevice('front');
   const { hasPermission, requestPermission } = useCameraPermission();
   const [failed, setFailed] = useState(false);
@@ -115,6 +116,47 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
     updateGestureDiagnostics({ plugin: plugin ? 'ready' : 'missing' });
   }, [plugin]);
 
+  // List every camera VisionCamera sees, and its own permission status
+  // (not expo-camera's). Runs once per mount; the list is what the v4
+  // troubleshooting guide asks to inspect (id, hardwareLevel).
+  useEffect(() => {
+    try {
+      const all = Camera.getAvailableCameraDevices();
+      updateGestureDiagnostics({
+        devicesInfo:
+          all.length === 0
+            ? '0 devices'
+            : `${all.length} device(s): ${all.map((d) => `${d.name} (${d.id}, ${d.position})`).join(', ')}`,
+      });
+    } catch (e) {
+      updateGestureDiagnostics({
+        devicesInfo: `list failed: ${e instanceof Error ? e.message : 'unknown error'}`,
+      });
+    }
+    updateGestureDiagnostics({ visionPermission: Camera.getCameraPermissionStatus() });
+  }, []);
+
+  // Report the chosen front device and its formats (the v4 guide asks for
+  // id and hardwareLevel when a preview stays black).
+  useEffect(() => {
+    if (device == null) {
+      updateGestureDiagnostics({ deviceInfo: 'none', formatInfo: null });
+      return;
+    }
+    const best = device.formats.reduce(
+      (m, f) => Math.max(m, f.photoWidth * f.photoHeight),
+      0,
+    );
+    const bestFormat = device.formats.find((f) => f.photoWidth * f.photoHeight === best);
+    updateGestureDiagnostics({
+      deviceInfo: `${device.name} (${device.id}) · ${device.position} · ${device.hardwareLevel}`,
+      formatInfo:
+        device.formats.length === 0
+          ? '0 formats'
+          : `${device.formats.length} formats · max photo ${bestFormat?.photoWidth ?? 0}x${bestFormat?.photoHeight ?? 0}`,
+    });
+  }, [device]);
+
   // Report whether the camera view is actually mounted, and why not.
   // "Frames processed: 0" with plugin ready + permission granted means the
   // camera never mounted (no front device found, or the video is not the
@@ -125,13 +167,15 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
   useEffect(() => {
     reportCameraStatus(
       instanceId,
-      !active ? 'inactive' : device == null ? 'no-device' : plugin == null ? 'no-plugin' : 'mounted',
+      !active ? 'inactive' : device == null ? 'no-device' : plugin == null && !noProcessor ? 'no-plugin' : 'mounted',
     );
+    updateGestureDiagnostics({ cameraActive: active });
     return () => releaseCameraStatus(instanceId);
-  }, [active, device, plugin, instanceId]);
+  }, [active, device, plugin, noProcessor, instanceId]);
 
   // Ask for permission once, when the detector becomes active.
   useEffect(() => {
+    updateGestureDiagnostics({ visionPermission: Camera.getCameraPermissionStatus() });
     if (hasPermission) {
       updateGestureDiagnostics({ permission: 'granted' });
       return;
@@ -141,12 +185,18 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
     requestPermission()
       .then((granted) => {
         if (cancelled) return;
-        updateGestureDiagnostics({ permission: granted ? 'granted' : 'denied' });
+        updateGestureDiagnostics({
+          visionPermission: Camera.getCameraPermissionStatus(),
+          permission: granted ? 'granted' : 'denied',
+        });
         if (!granted) setFailed(true);
       })
       .catch(() => {
         if (cancelled) return;
-        updateGestureDiagnostics({ permission: 'denied' });
+        updateGestureDiagnostics({
+          visionPermission: Camera.getCameraPermissionStatus(),
+          permission: 'denied',
+        });
         setFailed(true);
       });
     return () => {
@@ -200,21 +250,39 @@ export default function HandDetectorNative({ active, onState, onUnavailable, pre
     [plugin, handleResult, reportWorkletError, reportSeen],
   );
 
-  if (!active || !hasPermission || !device || plugin == null) return null;
+  // Full camera-session error for the on-screen diagnostics. Previously
+  // onError only set a flag, so a session failure (e.g.
+  // session/cannot-create-session) vanished without a trace — the preview
+  // stayed black and no Error line ever appeared.
+  const handleCameraError = (error: unknown) => {
+    const err = error as { code?: unknown; message?: unknown; cause?: { message?: unknown; code?: unknown } };
+    const detail = `${String(err.code ?? 'unknown')}: ${String(err.message ?? '')}${
+      err.cause != null ? ` (cause: ${String(err.cause.message ?? err.cause.code ?? '')})` : ''
+    }`;
+    reportCameraError(detail);
+    setFailed(true);
+  };
+
+  if (!active || !hasPermission || !device || (!noProcessor && plugin == null)) return null;
 
   return (
     <View pointerEvents="none" style={preview ? styles.preview : styles.hidden}>
       <Camera
         device={device}
         isActive={active}
-        pixelFormat="rgb"
-        fps={30}
-        frameProcessor={frameProcessor}
-        photo={false}
-        video={false}
-        audio={false}
         style={StyleSheet.absoluteFill}
-        onError={() => setFailed(true)}
+        onInitialized={() => updateGestureDiagnostics({ initialized: true })}
+        onError={handleCameraError}
+        {...(noProcessor
+          ? {}
+          : {
+              pixelFormat: 'rgb' as const,
+              fps: 30,
+              frameProcessor,
+              photo: false,
+              video: false,
+              audio: false,
+            })}
       />
     </View>
   );
