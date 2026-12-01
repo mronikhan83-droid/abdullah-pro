@@ -20,6 +20,8 @@ export type GestureDiagnostics = {
   plugin: 'unknown' | 'ready' | 'missing';
   /** Front-camera permission as the detector sees it. */
   permission: 'unknown' | 'granted' | 'denied';
+  /** Whether the invisible camera view is actually mounted. */
+  camera: 'unknown' | 'mounted' | 'inactive' | 'no-device' | 'no-plugin';
   /** Last hand state reported by the detector. */
   lastHand: HandState;
   /** Frames the detector has processed in this session. */
@@ -31,6 +33,7 @@ export type GestureDiagnostics = {
 let state: GestureDiagnostics = {
   plugin: 'unknown',
   permission: 'unknown',
+  camera: 'unknown',
   lastHand: 'NONE',
   frames: 0,
   lastError: null,
@@ -55,6 +58,13 @@ function getSnapshot(): GestureDiagnostics {
 
 export function updateGestureDiagnostics(patch: Partial<GestureDiagnostics>): void {
   state = { ...state, ...patch };
+  emit();
+}
+
+/** Record a worklet/frame-processor error (first one wins per session). */
+export function reportGestureError(message: string): void {
+  if (state.lastError !== null) return;
+  state = { ...state, lastError: message };
   emit();
 }
 

@@ -12,7 +12,7 @@ import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
 import { classifyHand } from '@/lib/handGesture';
-import { noteGestureFrame, updateGestureDiagnostics } from '@/lib/gestureDiagnostics';
+import { noteGestureFrame, reportGestureError, updateGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import type { HandDetectionResult } from 'expo-vision-camera-v4-mediapipe';
 import type { HandDetectorProps } from './HandDetector';
 
@@ -43,6 +43,9 @@ import type { HandDetectorProps } from './HandDetector';
  */
 /** Process at most one frame every 50 ms (~20 fps) to save battery. */
 const FRAME_INTERVAL_MS = 50;
+
+/** Last time a worklet error was reported (module-level throttle, see below). */
+let lastWorkletErrorAt = 0;
 
 export default function HandDetectorNative({ active, onState, onUnavailable }: HandDetectorProps) {
   const device = useCameraDevice('front');
@@ -80,10 +83,33 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
   // synchronously inside an effect.)
   const unavailable = failed || plugin == null;
 
+  // Reports worklet errors to the on-screen diagnostics. Throttled in plain
+  // JS (at most one report every 2 s) so a per-frame failure can't spam the
+  // bridge; the diagnostics keep the first error, which is the root cause.
+  const [reportWorkletError] = useState(() =>
+    Worklets.createRunOnJS((message: string) => {
+      const now = Date.now();
+      if (now - lastWorkletErrorAt < 2000) return;
+      lastWorkletErrorAt = now;
+      reportGestureError(message);
+    }),
+  );
+
   // Report the plugin state for the on-screen diagnostics in Settings.
   useEffect(() => {
     updateGestureDiagnostics({ plugin: plugin ? 'ready' : 'missing' });
   }, [plugin]);
+
+  // Report whether the invisible camera view is actually mounted, and why
+  // not. "Frames processed: 0" with plugin ready + permission granted means
+  // the camera never mounted (no front device found, or the video is not
+  // the active one) or the worklet dies before the plugin call — this row
+  // tells which one, on the phone, without adb.
+  useEffect(() => {
+    updateGestureDiagnostics({
+      camera: !active ? 'inactive' : device == null ? 'no-device' : plugin == null ? 'no-plugin' : 'mounted',
+    });
+  }, [active, device, plugin]);
 
   // Ask for permission once, when the detector becomes active.
   useEffect(() => {
@@ -119,18 +145,26 @@ export default function HandDetectorNative({ active, onState, onUnavailable }: H
   const frameProcessor = useFrameProcessor(
     (frame: Frame) => {
       'worklet';
-      if (plugin == null) return;
-      if (frame.timestamp - lastProcessed.value < FRAME_INTERVAL_MS) return;
-      lastProcessed.value = frame.timestamp;
+      // The whole body is guarded: previously only the plugin call was in
+      // try/catch, so a failure before it (e.g. reading the throttle shared
+      // value) died silently and "Frames processed" stayed 0 with no error
+      // shown anywhere. Any failure is now reported to the on-screen
+      // diagnostics instead of vanishing.
       try {
+        if (plugin == null) return;
+        if (frame.timestamp - lastProcessed.value < FRAME_INTERVAL_MS) return;
+        lastProcessed.value = frame.timestamp;
         const result = plugin.call(frame) as HandDetectionResult | null | undefined;
         handleResult(result);
-      } catch {
-        // Tracker hiccup on this frame: ignore it silently. A persistent
-        // failure surfaces through the camera's onError instead.
+      } catch (e) {
+        const message =
+          typeof e === 'object' && e !== null && 'message' in e
+            ? String((e as { message: unknown }).message)
+            : 'Frame processor error';
+        reportWorkletError(message);
       }
     },
-    [plugin, handleResult],
+    [plugin, handleResult, reportWorkletError],
   );
 
   if (!active || !hasPermission || !device || plugin == null) return null;

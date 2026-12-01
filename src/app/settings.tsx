@@ -68,6 +68,7 @@ export default function SettingsScreen() {
             <Text style={styles.diagTitle}>Hand tracker status</Text>
             <DiagRow label="Plugin" value={diag.plugin} />
             <DiagRow label="Camera permission" value={diag.permission} />
+            <DiagRow label="Camera" value={diag.camera} />
             <DiagRow label="Last hand seen" value={diag.lastHand} />
             <DiagRow label="Frames processed" value={String(diag.frames)} />
             {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
