@@ -21,7 +21,8 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.vybe.app"
+      "package": "com.vybe.app",
+      "backgroundColor": "#000000"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -57,10 +58,14 @@
         }
       ],
       "./plugins/withCameraXVersion",
-      "./plugins/withGradleHeap"
+      "./plugins/withGradleHeap",
+      "./plugins/withNavigationBar"
     ],
     "scheme": "vybe",
     "backgroundColor": "#0B0B10",
+    "splash": {
+      "backgroundColor": "#0B0B10"
+    },
     "experiments": {
       "typedRoutes": true
     }

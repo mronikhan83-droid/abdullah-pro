@@ -73,8 +73,9 @@ export default function CameraScreen() {
       if (result?.uri && seconds >= 1) {
         router.push({ pathname: '/post', params: { uri: result.uri, duration: String(Math.round(seconds)) } });
       }
-    } catch (e) {
-      console.warn('recording failed', e);
+    } catch {
+      // A failed recording is reported to the user by the UI state (the
+      // record button resets); the raw error never reaches the console.
     } finally {
       setRecording(false);
       setElapsed(0);

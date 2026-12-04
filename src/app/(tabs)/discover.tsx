@@ -50,8 +50,9 @@ export default function DiscoverScreen() {
         setVideos(v);
         setCreators(c.filter((p) => p.id !== me));
         if (!debounced) setTags(trendingTags(v));
-      } catch (e) {
-        console.warn('discover load failed', e);
+      } catch {
+        // A failed search just leaves the previous results on screen; the
+        // raw error never reaches the console.
       } finally {
         if (!cancelled) {
           setLoading(false);

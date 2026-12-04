@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import type { SharedValue } from 'react-native-reanimated';
 
 import { HandDetector } from './HandDetector';
 import { ReleaseOrb, type ReleasePhase } from './GestureOrb';
 import { clearHeld, getGestureSensitivity, grabVideo, stableFramesFor, useGestureShare } from '@/lib/gestureShare';
 import { reportGrabLatency, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
-import { createTransitionDetector, type HandState } from '@/lib/handGesture';
+import { useDevMode } from '@/lib/devMode';
+import { createTransitionDetector, type HandCounts, type HandState } from '@/lib/handGesture';
 import { colors, radius } from '@/lib/theme';
 import type { Message } from '@/lib/types';
 
@@ -24,27 +26,34 @@ import type { Message } from '@/lib/types';
  * (mounted, not active) so switching videos doesn't stop and restart the
  * session — the camera only binds while `active`, so this never runs two
  * cameras at once.
+ *
+ * Progress lives in a shared value (ছ): the detector writes it and the
+ * ring reads it on the UI thread — no React state per frame. The trend
+ * callback fills it early (fingers closing → the ring starts moving before
+ * 3 fingers are curled), so the grab feels fast; the confirmed transition
+ * still needs the stable frames.
  */
 export function HandGestureListener({
   active,
   standby,
   onGrab,
   onRelease,
-  onGrabProgress,
+  progressSV,
 }: {
   active: boolean;
   standby?: boolean;
   onGrab?: () => void;
   onRelease?: () => void;
-  /** Pending fist progress 0..1 (for the optimistic ring on the video). */
-  onGrabProgress?: (progress: number) => void;
+  /** Fist-confirmation progress 0..1, written by the detector (UI thread).
+      Optional: the chat listener has no ring to fill. */
+  progressSV?: SharedValue<number>;
 }) {
   const { enabled } = useGestureShare();
   // The transition detector is created once (lazy useState init) so its
   // frame-streak state survives re-renders. It closes over the first-render
   // callbacks, which is safe here: onGrab only needs the video id (stable
-  // per post), onGrabProgress is a stable setState, and onRelease is the
-  // ref-guarded release below, so a stale call cannot double-send.
+  // per post), and onRelease is the ref-guarded release below, so a stale
+  // call cannot double-send.
   // Sensitivity is read through the store (getGestureSensitivity), not a
   // ref, so a change in Settings applies on the very next frame.
   const [detector] = useState(() =>
@@ -54,22 +63,33 @@ export function HandGestureListener({
           if (streakStartedAt != null) {
             reportGrabLatency(Date.now() - streakStartedAt);
           }
+          if (progressSV) progressSV.value = 1;
           onGrab?.();
         } else if (from === 'FIST' && to === 'OPEN') {
+          if (progressSV) progressSV.value = 0;
           onRelease?.();
         }
       },
       getStableFrames: () => stableFramesFor(getGestureSensitivity()),
       onProgress: (state, progress) => {
-        if (state === 'FIST') onGrabProgress?.(progress);
-        else onGrabProgress?.(0);
+        if (!progressSV) return;
+        if (state === 'FIST') progressSV.value = Math.max(progressSV.value, progress);
+        else if (state === 'NONE') progressSV.value = 0;
       },
+      onTrend: (curled, _straight) => {
+        // Early prediction (ছ.4): as soon as fingers start closing, the
+        // ring starts moving — up to 70% of the way from the trend alone,
+        // the rest only from confirmed stable frames. A false start rolls
+        // back gently: the next OPEN/NONE frame zeroes the trend part.
+        if (progressSV && curled > 0) progressSV.value = Math.max(progressSV.value, (curled / 3) * 0.7);
+      },
+      cooldownMs: 800,
     }),
   );
 
   const handleState = useCallback(
-    (state: HandState) => {
-      detector(state);
+    (state: HandState, counts?: HandCounts) => {
+      detector(state, counts);
     },
     [detector],
   );
@@ -119,15 +139,25 @@ export function HandSeenIndicator({ active }: { active: boolean }) {
  * when a hand is found, filled lime when it's a fist. Small and always in
  * the same corner, so the user can tell at a glance whether they are
  * being tracked.
+ *
+ * Tapping it toggles Gesture share on/off (ছ.7): off means the camera
+ * stops at once — no green indicator, no battery drain. The Settings
+ * switch does the same thing.
  */
-export function HandStatusDot({ active, style }: { active: boolean; style?: ViewStyle }) {
+export function HandStatusDot({ active, style, onToggle }: { active: boolean; style?: ViewStyle; onToggle?: () => void }) {
   const { enabled } = useGestureShare();
   const { lastHand } = useGestureDiagnostics();
   if (!active || !enabled) return null;
   const fist = lastHand === 'FIST';
   const seen = lastHand !== 'NONE';
   return (
-    <View pointerEvents="none" style={[styles.dotWrap, style]}>
+    <Pressable
+      onPress={onToggle}
+      hitSlop={10}
+      style={[styles.dotWrap, style]}
+      accessibilityLabel="Gesture share on or off"
+      accessibilityRole="button"
+    >
       <View style={[styles.dot, fist ? styles.dotFist : seen ? styles.dotSeen : styles.dotIdle]}>
         <Ionicons
           name="hand-left-outline"
@@ -135,7 +165,7 @@ export function HandStatusDot({ active, style }: { active: boolean; style?: View
           color={fist ? colors.limeText : seen ? colors.lime : colors.textMuted}
         />
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -146,11 +176,15 @@ export function HandStatusDot({ active, style }: { active: boolean; style?: View
  * is visible on the video itself — "cam: inactive · 0 seen · 0 proc" means
  * the camera never started, "30 seen · 0 proc" means frames arrive but the
  * plugin call fails.
+ *
+ * Developer menu only (ঘ/চ): normal users never see it. Enable it from
+ * Settings by tapping "About VYBE" 7 times.
  */
 export function CameraDebugBadge({ active }: { active: boolean }) {
   const { enabled } = useGestureShare();
+  const devMode = useDevMode();
   const { camera, framesSeen, frames } = useGestureDiagnostics();
-  if (!active || !enabled) return null;
+  if (!active || !enabled || !devMode) return null;
   return (
     <View pointerEvents="none" style={styles.debugWrap}>
       <Text style={styles.debugText}>
@@ -205,7 +239,9 @@ export function useHeldRelease(
     setPhase('flying');
     // The hold clears the moment sending starts — not after a wait.
     clearHeld();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    // Two-step release haptic (জ): a soft tap as the orb starts flying,
+    // the Success buzz only when the burst lands (below).
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
       const saved = await sendRef.current(videoId);
       if (!saved) {
@@ -216,6 +252,7 @@ export function useHeldRelease(
       }
       onSentRef.current(saved);
       setPhase('burst');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       burstTimer.current = setTimeout(() => setPhase('idle'), 400);
     } catch {
       // Unexpected failure (send() itself never throws): keep the hold.

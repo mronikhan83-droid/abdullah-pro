@@ -12,13 +12,13 @@ import {
 import { Worklets } from 'react-native-worklets-core';
 import { useSharedValue } from 'react-native-reanimated';
 
-import { classifyHand, createLandmarkSmoother } from '@/lib/handGesture';
+import { analyzeHand, createLandmarkSmoother, type HandCounts } from '@/lib/handGesture';
 import {
   noteGestureFrame,
   releaseCameraStatus,
   reportCameraError,
   reportCameraStatus,
-  reportFramesSeen,
+  reportFramesSeenDelta,
   reportGestureError,
   updateGestureDiagnostics,
 } from '@/lib/gestureDiagnostics';
@@ -89,7 +89,14 @@ export default function HandDetectorNative({ active, standby, onState, onUnavail
   // Frames the worklet received (any frame at all). Reported to the
   // diagnostics ~once a second so the Settings test can tell "the worklet
   // never runs" (seen 0) from "the plugin call fails" (seen grows, processed 0).
+  // Delta-based (2026-12-04, counter fix): the old code reported the
+  // per-instance total only when it hit a multiple of 30 — every swipe
+  // mounts a fresh detector whose counter restarts at 0, so if no single
+  // instance ever reached 30 received frames the global "seen" stayed 0
+  // while "proc" (cumulative) climbed to 912. Now each instance reports
+  // the frames since its last report, and the store adds them up.
   const seenTotal = useSharedValue(0);
+  const lastReportedSeen = useSharedValue(0);
   // Instance id for the camera-status ownership in gestureDiagnostics: the
   // feed mounts several detectors at once, and only the mounted one's row
   // may stand.
@@ -119,10 +126,16 @@ export default function HandDetectorNative({ active, standby, onState, onUnavail
       const hand = result?.hands?.[0];
       frameInterval.value = hand ? FRAME_INTERVAL_ACTIVE_MS : FRAME_INTERVAL_IDLE_MS;
       const smoothed = smoother(hand ?? null);
-      const handState = smoothed ? classifyHand(smoothed) : 'NONE';
+      const analysis = smoothed ? analyzeHand(smoothed) : null;
+      const handState = analysis?.state ?? 'NONE';
       // Phone-only diagnostics (see gestureDiagnostics.ts): no adb here.
       noteGestureFrame(result, handState);
-      onState(handState);
+      // The finger counts ride along so the transition detector can start
+      // the orb's shrink early (trend), before 3 fingers are curled.
+      const counts: HandCounts | undefined = analysis
+        ? { curled: analysis.curled, straight: analysis.straight }
+        : undefined;
+      onState(handState, counts);
     }),
   );
 
@@ -247,13 +260,23 @@ export default function HandDetectorNative({ active, standby, onState, onUnavail
     if (unavailable) onUnavailable?.();
   }, [unavailable, onUnavailable]);
 
-  // Reports how many frames the worklet received (cumulative). Called from
+  // Reports how many frames the worklet received since the last report
+  // (cumulative across instances — see the delta note above). Called from
   // the worklet about once a second (every 30th frame), so the bridge stays
-  // quiet while the count still proves the worklet is alive.
-  const [reportSeen] = useState(() =>
-    Worklets.createRunOnJS((total: number) => {
-      reportFramesSeen(total);
+  // quiet while the count still proves the worklet is alive. The remainder
+  // is flushed when this detector unmounts, so no frames are ever lost.
+  const [reportSeenDelta] = useState(() =>
+    Worklets.createRunOnJS((delta: number) => {
+      reportFramesSeenDelta(delta);
     }),
+  );
+  useEffect(
+    () => () => {
+      const remainder = seenTotal.value - lastReportedSeen.value;
+      if (remainder > 0) reportFramesSeenDelta(remainder);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   );
 
   const frameProcessor = useFrameProcessor(
@@ -269,7 +292,10 @@ export default function HandDetectorNative({ active, standby, onState, onUnavail
         // this is the step that separates "the worklet never runs" (seen 0)
         // from "the plugin call fails" (seen grows, processed stays 0).
         seenTotal.value += 1;
-        if (seenTotal.value % 30 === 0) reportSeen(seenTotal.value);
+        if (seenTotal.value - lastReportedSeen.value >= 30) {
+          reportSeenDelta(seenTotal.value - lastReportedSeen.value);
+          lastReportedSeen.value = seenTotal.value;
+        }
         if (plugin == null) return;
         // Adaptive throttle (see FRAME_INTERVAL_* above): slow while no
         // hand is in view, full speed once one appears.
@@ -285,7 +311,7 @@ export default function HandDetectorNative({ active, standby, onState, onUnavail
         reportWorkletError(message);
       }
     },
-    [plugin, handleResult, reportWorkletError, reportSeen, frameInterval],
+    [plugin, handleResult, reportWorkletError, reportSeenDelta, frameInterval, lastReportedSeen],
   );
 
   // Full camera-session error for the on-screen diagnostics. Previously

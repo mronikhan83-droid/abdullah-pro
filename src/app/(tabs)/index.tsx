@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Feed } from '@/components/Feed';
@@ -9,10 +10,29 @@ import { Button } from '@/components/ui';
 import { colors } from '@/lib/theme';
 
 type Tab = 'following' | 'forYou';
+const TABS: Tab[] = ['following', 'forYou'];
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('forYou');
+  // Measured tab positions (x/width relative to the top bar) so one
+  // underline can slide between them instead of two static ones.
+  const [layouts, setLayouts] = useState<{ x: number; width: number }[]>([]);
+  const underlineX = useSharedValue(0);
+  const underlineOpacity = useSharedValue(0);
+
+  useEffect(() => {
+    const i = TABS.indexOf(tab);
+    const l = layouts[i];
+    if (!l) return;
+    underlineX.value = withSpring(l.x + l.width / 2 - 12, { damping: 18, stiffness: 250 });
+    underlineOpacity.value = withSpring(1, { damping: 18, stiffness: 250 });
+  }, [tab, layouts, underlineX, underlineOpacity]);
+
+  const underlineStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: underlineX.value }],
+    opacity: underlineOpacity.value,
+  }));
 
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
@@ -48,12 +68,26 @@ export default function HomeScreen() {
       )}
 
       <View style={[styles.topBar, { top: insets.top + 6 }]} pointerEvents="box-none">
-        {(['following', 'forYou'] as const).map((t) => (
-          <Pressable key={t} onPress={() => setTab(t)} hitSlop={10} style={styles.topTab}>
+        {TABS.map((t, i) => (
+          <Pressable
+            key={t}
+            onPress={() => setTab(t)}
+            hitSlop={10}
+            style={styles.topTab}
+            onLayout={(e) => {
+              const { x, width } = e.nativeEvent.layout;
+              setLayouts((prev) => {
+                if (prev[i]?.x === x && prev[i]?.width === width) return prev;
+                const next = [...prev];
+                next[i] = { x, width };
+                return next;
+              });
+            }}
+          >
             <Text style={[styles.topTabText, tab === t && styles.topTabActive]}>{t === 'forYou' ? 'For You' : 'Following'}</Text>
-            <View style={[styles.underline, tab !== t && { opacity: 0 }]} />
           </Pressable>
         ))}
+        <Animated.View style={[styles.underline, underlineStyle]} />
       </View>
     </View>
   );
@@ -65,5 +99,7 @@ const styles = StyleSheet.create({
   topTab: { alignItems: 'center', gap: 6 },
   topTabText: { color: 'rgba(255,255,255,0.6)', fontSize: 17, fontWeight: '700', textShadowColor: 'rgba(0,0,0,0.4)', textShadowRadius: 6 },
   topTabActive: { color: colors.text },
-  underline: { width: 24, height: 3, borderRadius: 2, backgroundColor: colors.lime },
+  // One sliding underline (ঝ): positioned under the active tab's text
+  // (text ≈ 22 px tall + 6 px gap), slides with a spring on tab change.
+  underline: { position: 'absolute', top: 28, left: 0, width: 24, height: 3, borderRadius: 2, backgroundColor: colors.lime },
 });

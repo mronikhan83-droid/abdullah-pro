@@ -1,10 +1,13 @@
 import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, AppState, FlatList, RefreshControl, StyleSheet, View, type ViewToken } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, RefreshControl, StyleSheet, Text, View, type ViewToken } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
 import { VideoPost } from '@/components/VideoPost';
 import { fetchFeed, PAGE_SIZE, type FeedSource } from '@/lib/api';
 import { on } from '@/lib/events';
+import { loadFeedCache, saveFeedCache } from '@/lib/feedCache';
+import { useOffline } from '@/lib/net';
 import { colors } from '@/lib/theme';
 import type { FeedVideo } from '@/lib/types';
 import { useAuth } from '@/providers/AuthProvider';
@@ -27,8 +30,11 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  /** The last load failed and there is nothing on screen to show. */
+  const [failed, setFailed] = useState(false);
   const done = useRef(false);
   const loadingMore = useRef(false);
+  const offline = useOffline();
 
   const sourceKey = JSON.stringify(source);
 
@@ -41,17 +47,25 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
         const limit = reset && startAtId ? 60 : PAGE_SIZE;
         const page = await fetchFeed(JSON.parse(sourceKey), reset ? 0 : videos.length, limit);
         done.current = page.length < limit;
+        setFailed(false);
         if (reset && startAtId) {
           const i = page.findIndex((v) => v.id === startAtId);
           setIndex(Math.max(0, i));
+        }
+        if (reset && page.length > 0) {
+          // Cache only the first page: it is what the next launch shows instantly.
+          saveFeedCache(JSON.parse(sourceKey), page).catch(() => {});
         }
         setVideos((prev) => {
           if (reset) return page;
           const seen = new Set(prev.map((v) => v.id));
           return [...prev, ...page.filter((v) => !seen.has(v.id))];
         });
-      } catch (e) {
-        console.warn('feed load failed', e);
+      } catch {
+        // A failed load never clears what is already on screen (cache or an
+        // earlier page): the offline banner explains it, and pull-to-refresh
+        // retries. The raw error stays out of the UI.
+        setFailed((prev) => prev || videos.length === 0);
       } finally {
         loadingMore.current = false;
         setLoading(false);
@@ -61,13 +75,43 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
     [sourceKey, startAtId, videos.length],
   );
 
-  // Initial load. Callers pass a fixed source per mounted Feed.
+  // Initial load: the cached first page (if any) shows instantly, then the
+  // network refreshes behind it. Callers pass a fixed source per mounted Feed.
+  // load() only sets state after its network request resolves, so this cannot cascade renders.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const cached = await loadFeedCache(JSON.parse(sourceKey));
+      if (!cancelled && cached && cached.videos.length > 0) {
+        setVideos(cached.videos);
+        setLoading(false);
+        if (startAtId) {
+          const i = cached.videos.findIndex((v) => v.id === startAtId);
+          if (i >= 0) setIndex(i);
+        }
+      }
+      if (!cancelled) load(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When the network comes back and the screen is empty, retry on its own.
   // load() only sets state after its network request resolves, so this cannot cascade renders.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    load(true);
+    if (!offline && videos.length === 0 && failed) load(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [offline]);
+
+  // Prefetch the next page before the user reaches the end, so swiping
+  // never waits on the network for the next video.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (videos.length > 0 && index >= videos.length - 3) load(false);
+  }, [index, videos.length, load]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => setAppActive(s === 'active'));
@@ -105,9 +149,21 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
   return (
     <View style={styles.container} onLayout={(e) => setHeight(e.nativeEvent.layout.height)}>
       {loading || !height ? (
-        <ActivityIndicator style={styles.center} color={colors.primary} />
+        <FeedSkeleton />
       ) : videos.length === 0 ? (
-        <View style={styles.center}>{empty}</View>
+        <View style={styles.center}>
+          {failed ? (
+            <View style={styles.failedBox}>
+              <Text style={styles.failedTitle}>Couldn’t load videos</Text>
+              <Text style={styles.failedBody}>Check your connection and try again.</Text>
+              <Text style={styles.failedRetry} onPress={() => load(true)}>
+                Try again
+              </Text>
+            </View>
+          ) : (
+            empty
+          )}
+        </View>
       ) : (
         <FlatList
           data={videos}
@@ -156,7 +212,46 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
   );
 }
 
+/**
+ * Skeleton shown while the first page loads (and no cache exists): a
+ * pulsing video-shaped block with the action rail and caption lines, so
+ * the screen never sits blank with only a spinner. Pure Reanimated pulse
+ * on the UI thread — no React re-renders.
+ */
+function FeedSkeleton() {
+  const pulse = useSharedValue(0.35);
+  useEffect(() => {
+    pulse.value = withRepeat(withTiming(0.7, { duration: 900 }), -1, true);
+  }, [pulse]);
+  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  return (
+    <Animated.View style={[styles.skeleton, style]}>
+      <View style={styles.skeletonRail}>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <View key={i} style={styles.skeletonDot} />
+        ))}
+      </View>
+      <View style={styles.skeletonMeta}>
+        <View style={[styles.skeletonLine, { width: 140 }]} />
+        <View style={[styles.skeletonLine, { width: 200 }]} />
+        <View style={[styles.skeletonLine, { width: 90 }]} />
+      </View>
+      <ActivityIndicator color={colors.primary} style={styles.skeletonSpinner} />
+    </Animated.View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  failedBox: { alignItems: 'center', gap: 8, paddingHorizontal: 32 },
+  failedTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
+  failedBody: { color: colors.textMuted, fontSize: 14, textAlign: 'center' },
+  failedRetry: { color: colors.lime, fontSize: 15, fontWeight: '800', marginTop: 8 },
+  skeleton: { flex: 1, backgroundColor: '#0B0B10', justifyContent: 'flex-end' },
+  skeletonRail: { position: 'absolute', right: 18, bottom: 120, gap: 16, alignItems: 'center' },
+  skeletonDot: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surfaceAlt },
+  skeletonMeta: { position: 'absolute', left: 16, bottom: 110, gap: 10 },
+  skeletonLine: { height: 14, borderRadius: 7, backgroundColor: colors.surfaceAlt },
+  skeletonSpinner: { position: 'absolute', top: '45%', left: 0, right: 0 },
 });

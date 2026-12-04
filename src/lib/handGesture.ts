@@ -32,6 +32,7 @@ const FINGERS = [
 ] as const;
 
 function distance(a: HandLandmarkPoint, b: HandLandmarkPoint): number {
+  'worklet';
   const dx = a.x - b.x;
   const dy = a.y - b.y;
   return Math.hypot(dx, dy);
@@ -56,6 +57,7 @@ function fingerCurl(
   base: number,
   handScale: number,
 ): 'curled' | 'straight' | 'ambiguous' {
+  'worklet';
   const wrist = landmarks[0];
   const tipPoint = landmarks[tip];
   const basePoint = landmarks[base];
@@ -79,6 +81,7 @@ function fingerCurl(
  * distances are mirror-invariant.
  */
 function thumbAcrossFingers(landmarks: readonly HandLandmarkPoint[], handScale: number): boolean {
+  'worklet';
   const tip = landmarks[4];
   const indexBase = landmarks[5];
   const middleBase = landmarks[9];
@@ -89,7 +92,7 @@ function thumbAcrossFingers(landmarks: readonly HandLandmarkPoint[], handScale: 
 }
 
 /**
- * Classify a hand from its 21 MediaPipe landmarks.
+ * Classify a hand from its 21 MediaPipe landmarks, with finger counts.
  *
  * - FIST: 3+ of the four fingers curled (the thumb is not counted — a fist
  *   with the thumb sticking out is still a fist).
@@ -98,14 +101,27 @@ function thumbAcrossFingers(landmarks: readonly HandLandmarkPoint[], handScale: 
  *   NONE — the transition detector keeps the last stable state, so an
  *   in-between pose can neither grab nor release by accident.
  * Missing or short landmark arrays => NONE.
+ *
+ * The counts are returned too: the grab ring can start shrinking as soon
+ * as fingers *start* closing (2+ curled, before the 3-frame confirmation),
+ * so the grab feels instant while the confirmation still guards against
+ * false triggers. The function is worklet-marked (pure math, no closures):
+ * it can run inside the frame processor — the smoother's closure buffer
+ * is the part that cannot, which is why smoothing still runs in JS.
  */
-export function classifyHand(landmarks: readonly HandLandmarkPoint[]): HandState {
-  if (!landmarks || landmarks.length < 21) return 'NONE';
+export function analyzeHand(landmarks: readonly HandLandmarkPoint[]): {
+  state: HandState;
+  curled: number;
+  straight: number;
+} {
+  'worklet';
+  const none = { state: 'NONE' as HandState, curled: 0, straight: 0 };
+  if (!landmarks || landmarks.length < 21) return none;
   const wrist = landmarks[0];
   const middleBase = landmarks[9];
-  if (!wrist || !middleBase) return 'NONE';
+  if (!wrist || !middleBase) return none;
   const handScale = distance(wrist, middleBase);
-  if (handScale <= 0) return 'NONE';
+  if (handScale <= 0) return none;
 
   let curled = 0;
   let straight = 0;
@@ -115,9 +131,15 @@ export function classifyHand(landmarks: readonly HandLandmarkPoint[]): HandState
     else if (curl === 'straight') straight += 1;
   }
 
-  if (curled >= 3) return 'FIST';
-  if (straight >= 3 && !thumbAcrossFingers(landmarks, handScale)) return 'OPEN';
-  return 'NONE';
+  if (curled >= 3) return { state: 'FIST', curled, straight };
+  if (straight >= 3 && !thumbAcrossFingers(landmarks, handScale)) return { state: 'OPEN', curled, straight };
+  return { state: 'NONE', curled, straight };
+}
+
+/** Classify a hand from its 21 MediaPipe landmarks (see `analyzeHand`). */
+export function classifyHand(landmarks: readonly HandLandmarkPoint[]): HandState {
+  'worklet';
+  return analyzeHand(landmarks).state;
 }
 
 /** Map a MediaPipe Gesture Recognizer label to a hand state. */
@@ -183,7 +205,24 @@ export type TransitionDetectorOptions = {
    * for the optimistic progress ring around the grab orb.
    */
   onProgress?: (state: HandState, progress: number) => void;
+  /**
+   * Early-closing trend, called on every frame with the finger counts from
+   * the classifier: the grab ring can start shrinking while the fingers
+   * are still closing (2+ curled), before the confirmation finishes. A
+   * false start rolls back gently because the ring is driven by a shared
+   * value that decays when the counts drop again.
+   */
+  onTrend?: (curled: number, straight: number) => void;
+  /**
+   * Quiet window after a grab or a release, in ms (default 800): a new
+   * trigger inside it is ignored, so one wobble of the hand can never
+   * fire a second grab or release right after the first.
+   */
+  cooldownMs?: number;
 };
+
+/** Per-frame finger counts from `analyzeHand`, for the trend callback. */
+export type HandCounts = { curled: number; straight: number };
 
 /**
  * Debounce raw per-frame states into stable transitions.
@@ -196,12 +235,15 @@ export type TransitionDetectorOptions = {
  * band, is the hysteresis: entering FIST needs 3+ curled fingers, leaving
  * it needs 3+ straight ones, and anything in between holds the last state.
  */
-export function createTransitionDetector(options: TransitionDetectorOptions): (state: HandState) => void {
-  const { onTransition, getStableFrames, onProgress } = options;
+export function createTransitionDetector(
+  options: TransitionDetectorOptions,
+): (state: HandState, counts?: HandCounts) => void {
+  const { onTransition, getStableFrames, onProgress, onTrend, cooldownMs = 800 } = options;
   let stable: HandState = 'NONE';
   let pending: HandState = 'NONE';
   let pendingCount = 0;
   let streakStartedAt: number | null = null;
+  let lastTransitionAt = 0;
 
   const reportProgress = () => {
     if (!onProgress) return;
@@ -216,7 +258,8 @@ export function createTransitionDetector(options: TransitionDetectorOptions): (s
     reportProgress();
   };
 
-  return (state: HandState) => {
+  return (state: HandState, counts?: HandCounts) => {
+    if (counts) onTrend?.(counts.curled, counts.straight);
     if (state === 'NONE') {
       if (pending !== 'NONE') clearPending();
       return;
@@ -235,12 +278,19 @@ export function createTransitionDetector(options: TransitionDetectorOptions): (s
     reportProgress();
     const target = Math.max(1, getStableFrames?.() ?? 4);
     if (pendingCount >= target) {
+      // Cooldown: a trigger inside the quiet window after the previous
+      // one is ignored — one wobble must never double-grab or double-send.
+      if (Date.now() - lastTransitionAt < cooldownMs) {
+        clearPending();
+        return;
+      }
       const from = stable;
       const startedAt = streakStartedAt;
       stable = pending;
       pending = 'NONE';
       pendingCount = 0;
       streakStartedAt = null;
+      lastTransitionAt = Date.now();
       reportProgress();
       onTransition(from, stable, startedAt);
     }

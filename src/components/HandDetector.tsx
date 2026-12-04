@@ -1,13 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
-import type { HandState } from '@/lib/handGesture';
+import type { HandCounts, HandState } from '@/lib/handGesture';
 
 export type HandDetectorProps = {
   /** When true the front camera runs; when false it is fully off. */
   active: boolean;
-  /** Called every processed frame with the current hand state. */
-  onState: (state: HandState) => void;
+  /** Called every processed frame with the current hand state (and the
+      finger counts, so the caller can react to the closing trend early). */
+  onState: (state: HandState, counts?: HandCounts) => void;
   /** Called once when hand tracking is unavailable (unsupported platform, no permission, tracker failure). */
   onUnavailable?: () => void;
   /** Show the camera surface instead of the invisible 1×1 view (Settings test). */

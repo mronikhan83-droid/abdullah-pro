@@ -68,29 +68,51 @@ scripts/seed.mjs    demo creators + videos
 Share a video with a hand gesture — no tapping through menus:
 
 1. While watching a video, close your open hand into a fist in front of the
-   front camera. The video shrinks into a glowing purple-and-lime orb at the
-   bottom of the screen (you'll feel a heavy vibration) and stays "held" for
-   60 seconds — a small progress ring around the orb fills while the fist is
-   being confirmed, so it feels instant.
+   front camera. A light ring spreads around a small orb at the video's
+   center as your fingers close (it starts moving before the fist is fully
+   closed), the video shrinks into a glowing purple-and-lime orb at the
+   bottom of the screen with a shockwave ripple and sparks flying in (you'll
+   feel a heavy vibration) and stays "held" for 60 seconds — the orb carries
+   a tiny crop of the video's thumbnail and floats gently while held.
 2. Open a friend's chat and open your hand again. The video is sent
    **immediately** — the orb flies up from the banner into the message list
-   and bursts as the video card springs in. No waiting window, no Undo.
+   drawing a light trail and bursts with a ripple as the video card springs
+   in with a lime glow and a small "✓ Sent" pill. No waiting window, no Undo.
 
 **Without a camera:** long-press the Share button on a video to hold it,
 then tap **Send** on the banner above the chat composer. Turning
-**Gesture share** off in Settings stops the camera from ever starting.
+**Gesture share** off in Settings (or tapping the small hand icon at the
+top-right of a video) stops the camera from ever starting.
 
 **Speed:** the tracker runs the front camera at up to 30 fps (640×480) and
 processes frames at full speed only while a hand is in view (10 fps when
 there is none, to save battery). A fist is confirmed after 2–3 stable
 frames (~100–150 ms on Balanced), with a dead band between "curled" and
 "straight" so a half-closed hand can neither grab nor release by accident.
-**Gesture sensitivity** in Settings (Fast / Balanced / Careful) changes how
-many stable frames a gesture needs — Fast answers quickest but may trigger
-by mistake. Settings also shows the measured **Avg FPS** and **Grab time**
-(first fist frame → confirmed grab, in ms), so the speed can be checked on
-the phone. The first time a video plays, a one-time tip says "হাত খুলুন,
-তারপর মুঠো করুন".
+The confirmation ring starts filling as soon as fingers start closing
+(early prediction), and after a grab or release the next 800 ms ignore
+other triggers (cooldown). **Gesture sensitivity** in Settings (Fast /
+Balanced / Careful) changes how many stable frames a gesture needs — Fast
+answers quickest but may trigger by mistake. The **Developer menu** in
+Settings (tap "About VYBE" 7 times) shows the measured **Avg FPS** and
+**Grab time** (first fist frame → confirmed grab, in ms), so the speed can
+be checked on the phone. The first time a video plays, a one-time tip says
+"হাত খুলুন, তারপর মুঠো করুন"; if the camera runs for a while without ever
+seeing a hand, a small "আলো বাড়ান" tip appears instead.
+
+**Network:** all Supabase calls go through one wrapper (12 s read / 15 s
+write timeout, 2 backoff retries on safe reads only, duplicate requests
+shared). The feed's first page is cached on the phone and shows instantly
+on open, then refreshes behind; the next page is prefetched as you swipe,
+and the next video's bytes are cached by expo-video. When a request fails,
+a small "No connection · Retrying…" pill appears above the tab bar and the
+cached feed stays on screen.
+
+**Developer menu:** tap "About VYBE" in Settings 7 times. It shows the
+hand tracker status (plugin, camera, frames seen / processed, Avg FPS,
+Grab time, errors), the Test camera / Preview only buttons, and the
+"cam: … · N seen · N proc" line on the active video. Normal users never
+see any of it.
 
 **Technical notes:** hand tracking uses the front camera with
 `react-native-vision-camera` (v4) and the MediaPipe Hand Landmarker frame
@@ -106,7 +128,11 @@ The camera runs a small 640×480 format at up to 30 fps. It needs a
 The hand model `assets/hand_landmarker.task` (~7.8 MB, from Google MediaPipe)
 must be present in the repo at `assets/hand_landmarker.task` — the plugin
 copies it into Android assets at prebuild time. On-device only; no video
-frames leave the phone.
+frames leave the phone. The Android system navigation bar is forced black
+with light buttons by the local `plugins/withNavigationBar` config plugin
+(styles.xml), and the Home tab bar is pure #000 — no new package was added
+for either; `expo-navigation-bar` / `expo-system-ui` would give runtime
+control instead, if approved later.
 
 - ~~**Phase 2a:** direct messages, comment replies and likes, report and block.~~ Done.
 - **Phase 2b (needs a development build, not Expo Go):** push notifications and a video editor (trim, music, text, filters). Also a moderation dashboard for reports.

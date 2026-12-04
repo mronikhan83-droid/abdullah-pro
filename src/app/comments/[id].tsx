@@ -180,6 +180,8 @@ export default function CommentsSheet() {
           keyExtractor={(c) => c.id}
           contentContainerStyle={{ paddingVertical: 8, flexGrow: 1 }}
           keyboardShouldPersistTaps="handled"
+          // The keyboard opening must not shove the list.
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           ListEmptyComponent={<IllustratedEmptyState icon="chatbubbles-outline" title="No comments yet" body="Start the conversation." />}
           renderItem={({ item: t }) => (
             <View>

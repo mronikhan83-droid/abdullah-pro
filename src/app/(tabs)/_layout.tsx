@@ -1,7 +1,9 @@
 import { useFocusEffect } from 'expo-router';
 import { Tabs } from 'expo-router/js-tabs';
 import { useCallback, useEffect, useState } from 'react';
+import { View } from 'react-native';
 
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { TabBar } from '@/components/TabBar';
 import { subscribeInserts, unreadMessageCount, unreadNotificationCount } from '@/lib/api';
 import { on } from '@/lib/events';
@@ -41,20 +43,26 @@ export default function TabsLayout() {
   }, [session?.user.id, refreshNotifications, refreshChats]);
 
   return (
-    <Tabs
-      tabBar={(props) => <TabBar {...props} badges={{ inbox: notifications + chats }} />}
-      screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bg } }}
-      screenListeners={({ route }) => ({
-        tabPress: () => {
-          // Opening Alerts marks notifications read; unread chats keep counting until opened.
-          if (route.name === 'inbox') setNotifications(0);
-        },
-      })}
-    >
-      <Tabs.Screen name="index" />
-      <Tabs.Screen name="discover" />
-      <Tabs.Screen name="inbox" />
-      <Tabs.Screen name="profile" />
-    </Tabs>
+    <View style={{ flex: 1 }}>
+      <Tabs
+        tabBar={(props) => <TabBar {...props} badges={{ inbox: notifications + chats }} />}
+        screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bg } }}
+        screenListeners={({ route }) => ({
+          tabPress: () => {
+            // Opening Alerts marks notifications read; unread chats keep counting until opened.
+            if (route.name === 'inbox') setNotifications(0);
+          },
+        })}
+      >
+        <Tabs.Screen name="index" />
+        <Tabs.Screen name="discover" />
+        <Tabs.Screen name="inbox" />
+        <Tabs.Screen name="profile" />
+      </Tabs>
+      {/* Offline banner (গ): "No connection · Retrying…" above the tab bar.
+          Tapping Retry refreshes the unread counts (the feeds reload on
+          their own when the network returns). */}
+      <OfflineBanner onRetry={refreshAll} />
+    </View>
   );
 }

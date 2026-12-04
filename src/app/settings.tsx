@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
@@ -8,6 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, Header, IconButton, type IconName } from '@/components/ui';
 import { HandDetector } from '@/components/HandDetector';
 import { Alert } from '@/lib/alert';
+import { setDevMode, useDevMode } from '@/lib/devMode';
 import { setGestureSensitivity, setGestureShareEnabled, useGestureShare, type GestureSensitivity } from '@/lib/gestureShare';
 import { resetGestureSession, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { signOut as logOut } from '@/lib/api';
@@ -18,6 +19,30 @@ export default function SettingsScreen() {
   const { profile, session } = useAuth();
   const { enabled: gestureShareEnabled, sensitivity: gestureSensitivity } = useGestureShare();
   const diag = useGestureDiagnostics();
+  const devMode = useDevMode();
+
+  // Developer menu (ঘ): 7 quick taps on "About VYBE" toggles it. The hand
+  // tracker status and camera test live behind it — nothing is deleted,
+  // normal users just never see the diagnostics.
+  const aboutTaps = useRef(0);
+  const lastAboutTap = useRef(0);
+  const onAboutTap = () => {
+    const now = Date.now();
+    if (now - lastAboutTap.current > 3000) aboutTaps.current = 0;
+    lastAboutTap.current = now;
+    aboutTaps.current += 1;
+    if (aboutTaps.current >= 7) {
+      aboutTaps.current = 0;
+      const next = !devMode;
+      setDevMode(next);
+      Alert.alert(
+        next ? 'Developer menu on' : 'Developer menu off',
+        next
+          ? 'Hand tracker status and the camera test are now in the Developer section below.'
+          : 'The developer tools are hidden again.',
+      );
+    }
+  };
 
   const signOut = () =>
     Alert.alert('Log out?', undefined, [
@@ -67,28 +92,38 @@ export default function SettingsScreen() {
             />
           </View>
           {gestureShareEnabled ? <SensitivityRow sensitivity={gestureSensitivity} /> : null}
-          <View style={styles.diagBox}>
-            <Text style={styles.diagTitle}>Hand tracker status</Text>
-            <DiagRow label="Plugin" value={diag.plugin} />
-            <DiagRow label="Camera permission" value={diag.permission} />
-            <DiagRow label="Camera" value={diag.camera} />
-            <DiagRow label="Last hand seen" value={diag.lastHand} />
-            <DiagRow label="Frames processed" value={String(diag.frames)} />
-            <DiagRow label="Avg FPS" value={diag.avgFps > 0 ? diag.avgFps.toFixed(1) : '—'} />
-            <DiagRow label="Grab time" value={diag.grabMs != null ? `${diag.grabMs} ms` : '—'} />
-            {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
-            <Text style={styles.diagHint}>
-              Open a video, show your open hand, then make a fist — watch “Last hand seen” change.
-            </Text>
-            <CameraTestBox />
-          </View>
         </Section>
 
         <Section title="Support and about">
           <Row icon="help-circle-outline" label="Help center" onPress={soon} />
           <Row icon="flag-outline" label="Report a problem" onPress={soon} />
-          <Row icon="information-circle-outline" label="About VYBE" value={`v${Constants.expoConfig?.version ?? '1.0.0'}`} />
+          <Row
+            icon="information-circle-outline"
+            label="About VYBE"
+            value={`v${Constants.expoConfig?.version ?? '1.0.0'}${devMode ? ' · Developer' : ''}`}
+            onPress={onAboutTap}
+          />
         </Section>
+
+        {devMode ? (
+          <Section title="Developer">
+            <View style={styles.diagBox}>
+              <Text style={styles.diagTitle}>Hand tracker status</Text>
+              <DiagRow label="Plugin" value={diag.plugin} />
+              <DiagRow label="Camera permission" value={diag.permission} />
+              <DiagRow label="Camera" value={diag.camera} />
+              <DiagRow label="Last hand seen" value={diag.lastHand} />
+              <DiagRow label="Frames processed" value={String(diag.frames)} />
+              <DiagRow label="Avg FPS" value={diag.avgFps > 0 ? diag.avgFps.toFixed(1) : '—'} />
+              <DiagRow label="Grab time" value={diag.grabMs != null ? `${diag.grabMs} ms` : '—'} />
+              {diag.lastError ? <DiagRow label="Error" value={diag.lastError} /> : null}
+              <Text style={styles.diagHint}>
+                Open a video, show your open hand, then make a fist — watch “Last hand seen” change.
+              </Text>
+              <CameraTestBox />
+            </View>
+          </Section>
+        ) : null}
 
         <Pressable onPress={signOut} style={[styles.row, { marginTop: 24 }]}>
           <View style={[styles.rowIcon, { backgroundColor: 'rgba(255,77,109,0.12)' }]}>

@@ -1,16 +1,26 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEvent } from 'expo';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { memo, useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { useEvent } from 'expo';
+import AnimatedRe, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { Avatar, type IconName } from '@/components/ui';
 import { GrabToast, CameraDebugBadge, HandGestureListener, HandSeenIndicator, HandStatusDot } from '@/components/GestureShare';
 import { GrabOrb, GrabProgressRing } from '@/components/GestureOrb';
-import { grabVideo, markGestureTipSeen, useGestureShare } from '@/lib/gestureShare';
+import { grabVideo, markGestureTipSeen, setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
+import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
+import { useDevMode } from '@/lib/devMode';
+import { claimPlaying, releasePlaying, useCurrentlyPlayingId } from '@/lib/playback';
 import { Alert } from '@/lib/alert';
 import { errorMessage } from '@/lib/errors';
 import { deleteVideo, registerView, setFollowing, setLiked, setSaved } from '@/lib/api';
@@ -36,13 +46,31 @@ type Props = {
 
 const DOUBLE_TAP_MS = 260;
 
+/**
+ * Pause/mute/rewind a hook-returned player. Module-level: the hooks
+ * immutability rule flags direct property assignments on `player` inside
+ * the component (`player.muted = …`), so they live here instead.
+ */
+function setPlayerPlaying(player: VideoPlayer, playing: boolean, muted: boolean, rewind: boolean) {
+  player.muted = muted;
+  if (playing) {
+    player.play();
+  } else {
+    player.pause();
+    if (rewind) player.currentTime = 0;
+  }
+}
+
 function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, onChange }: Props) {
-  const player = useVideoPlayer(mounted ? video.video_url : null, (p) => {
-    p.loop = true;
-    p.timeUpdateEventInterval = 0.25;
-    // Browsers only allow autoplay without sound.
-    p.muted = Platform.OS === 'web';
-  });
+  const player = useVideoPlayer(
+    mounted ? { uri: video.video_url, useCaching: true } : null,
+    (p) => {
+      p.loop = true;
+      p.timeUpdateEventInterval = 0.25;
+      // Browsers only allow autoplay without sound.
+      p.muted = Platform.OS === 'web';
+    },
+  );
 
   const [userPaused, setUserPaused] = useState(false);
   // Reset a manual pause when the post leaves the screen (state adjusted during render, per React docs).
@@ -53,20 +81,38 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   }
   const shouldPlay = active && screenFocused && !userPaused;
 
+  // ── Sound overlap (ক): one global "currently playing id". A player that
+  // stops playing pauses AND mutes AND (when it is no longer the active
+  // post) rewinds to 0 — immediately, in the effect body and again in the
+  // cleanup, so an unmount can never leave sound behind. The old code had
+  // no cleanup and returned early when `mounted` flipped false, so the
+  // pause was never issued; and expo-video releases the old native player
+  // only on a later effect, so the sound kept playing until that landed.
   useEffect(() => {
     if (!mounted) return;
-    if (shouldPlay) player.play();
-    else player.pause();
-  }, [player, mounted, shouldPlay]);
-
-  // Swiping away rewinds, so coming back starts from the top like TikTok.
-  useEffect(() => {
-    if (!active && mounted) {
-      // expo-video exposes seeking as a mutable property.
-      // eslint-disable-next-line react-hooks/immutability
-      player.currentTime = 0;
+    if (shouldPlay) {
+      claimPlaying(video.id);
+      // Native only: on web the player stays muted (autoplay policy, as before).
+      setPlayerPlaying(player, true, Platform.OS === 'web', false);
+    } else {
+      setPlayerPlaying(player, false, true, !active);
     }
-  }, [active, mounted, player]);
+    return () => {
+      setPlayerPlaying(player, false, true, false);
+      releasePlaying(video.id);
+    };
+  }, [player, mounted, shouldPlay, active, video.id]);
+
+  // Belt and braces for a fast swipe: if another video claimed the global
+  // slot while this one was still playing, stop at once instead of waiting
+  // for this post's own effect to run.
+  const claimedId = useCurrentlyPlayingId();
+  useEffect(() => {
+    if (!mounted || !shouldPlay) return;
+    if (claimedId !== null && claimedId !== video.id) {
+      setPlayerPlaying(player, false, true, false);
+    }
+  }, [claimedId, mounted, shouldPlay, video.id, player]);
 
   // Count a view once someone has watched for 2 seconds.
   const viewed = useRef(false);
@@ -79,9 +125,7 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
     return () => clearTimeout(t);
   }, [shouldPlay, video.id]);
 
-  const { currentTime } = useEvent(player, 'timeUpdate', { currentTime: 0, currentLiveTimestamp: null, currentOffsetFromLive: null, bufferedPosition: 0 });
   const duration = player.duration || video.duration || 0;
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   // ── Interactions ──
   const update = (patch: Partial<FeedVideo>) => onChange({ ...video, ...patch });
@@ -109,16 +153,26 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
 
   const share = () => router.push({ pathname: '/share/[id]', params: { id: video.id } });
 
+  // The video frame shrinks slightly into the orb on grab (জ) — UI thread only.
+  const videoScale = useSharedValue(1);
+  const videoAnimStyle = useAnimatedStyle(() => ({ transform: [{ scale: videoScale.value }] }));
+
   // Grab the video: long-press Share, or close a fist in front of the camera.
   const grab = () => {
     grabVideo(video.id);
+    // Reanimated shared values are designed to be assigned from handlers;
+    // the hooks immutability rule does not model them.
+    // eslint-disable-next-line react-hooks/immutability
+    videoScale.value = withSequence(withTiming(0.94, { duration: 150 }), withSpring(1, { damping: 14, stiffness: 220 }));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   };
 
-  // Gesture share UI state: which video is held, the fist-confirmation
-  // progress (optimistic ring), and the first-time tip (shown once ever).
+  // Gesture share UI state: which video is held, and the first-time tip (shown once ever).
   const { heldVideoId, enabled: gestureEnabled, tipSeen } = useGestureShare();
-  const [grabProgress, setGrabProgress] = useState(0);
+  // Fist-confirmation progress lives in a shared value (ছ): the detector
+  // writes it from the frame processor path and the ring reads it on the
+  // UI thread — no React state, no re-render per frame.
+  const grabProgressSV = useSharedValue(0);
   const [tipDismissed, setTipDismissed] = useState(false);
   const [tipActive, setTipActive] = useState(false);
   // First-time tip: when the active video first becomes eligible, latch the
@@ -137,6 +191,27 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
     }, 6000);
     return () => clearTimeout(t);
   }, [tipActive]);
+
+  // Dim-light tip (ছ.6): the camera is running and has processed many
+  // frames, but no hand has ever been seen this session. Best available
+  // proxy for "too dark to detect" — shown once per mount, dismissible.
+  // Latched during render (same pattern as the first-time tip above):
+  // the effect below only runs the auto-hide timer.
+  const diag = useGestureDiagnostics();
+  const [dimTipShown, setDimTipShown] = useState(false);
+  const [dimTipVisible, setDimTipVisible] = useState(false);
+  const showDimTip = active && screenFocused && gestureEnabled && !dimTipShown && diag.frames > 60 && diag.handsFound === 0;
+  if (showDimTip) {
+    setDimTipShown(true);
+    setDimTipVisible(true);
+  }
+  useEffect(() => {
+    if (!dimTipVisible) return;
+    const t = setTimeout(() => setDimTipVisible(false), 5000);
+    return () => clearTimeout(t);
+  }, [dimTipVisible]);
+
+  const devMode = useDevMode();
 
   const confirmDelete = () =>
     Alert.alert('Delete this video?', 'It will be removed from VYBE for everyone.', [
@@ -191,13 +266,15 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   return (
     <View style={{ height, backgroundColor: '#000' }}>
       {mounted && (
-        <VideoView
-          player={player}
-          style={styles.video}
-          contentFit="cover"
-          nativeControls={false}
-          surfaceType="textureView"
-        />
+        <AnimatedRe.View style={[styles.videoWrap, videoAnimStyle]}>
+          <VideoView
+            player={player}
+            style={styles.video}
+            contentFit="cover"
+            nativeControls={false}
+            surfaceType="textureView"
+          />
+        </AnimatedRe.View>
       )}
 
       <Pressable style={StyleSheet.absoluteFill} onPress={onTap}>
@@ -223,7 +300,7 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
             </Pressable>
           )}
         </Pressable>
-        <RailButton dense={dense} icon={video.liked_by_me ? 'heart' : 'heart-outline'} tint={video.liked_by_me ? colors.like : undefined} label={compact(video.likes_count)} onPress={() => toggleLike()} />
+        <BouncyRailButton dense={dense} icon={video.liked_by_me ? 'heart' : 'heart-outline'} tint={video.liked_by_me ? colors.like : undefined} label={compact(video.likes_count)} onPress={() => toggleLike()} />
         <RailButton
           dense={dense}
           icon="chatbubble-ellipses-outline"
@@ -242,14 +319,17 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
         active={active && screenFocused}
         standby={mounted && screenFocused}
         onGrab={grab}
-        onGrabProgress={setGrabProgress}
+        progressSV={grabProgressSV}
       />
       <GrabToast videoId={video.id} />
       <HandSeenIndicator active={active && screenFocused} />
-      <HandStatusDot active={active && screenFocused} />
-      <CameraDebugBadge active={active && screenFocused} />
-      {heldVideoId === video.id ? <GrabOrb videoHeight={height} /> : null}
-      {active && screenFocused ? <GrabProgressRing progress={grabProgress} /> : null}
+      <HandStatusDot
+        active={active && screenFocused}
+        onToggle={() => setGestureShareEnabled(!gestureEnabled)}
+      />
+      {devMode ? <CameraDebugBadge active={active && screenFocused} /> : null}
+      {heldVideoId === video.id ? <GrabOrb videoHeight={height} thumbnailUri={video.thumbnail_url} /> : null}
+      {active && screenFocused ? <GrabProgressRing progressSV={grabProgressSV} /> : null}
       {tipActive && active && screenFocused ? (
         <Pressable
           onPress={() => {
@@ -261,6 +341,14 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
           <View style={styles.tipPill}>
             <Ionicons name="hand-left-outline" size={13} color={colors.lime} />
             <Text style={styles.tipText}>হাত খুলুন, তারপর মুঠো করুন</Text>
+          </View>
+        </Pressable>
+      ) : null}
+      {dimTipVisible && active && screenFocused ? (
+        <Pressable onPress={() => setDimTipVisible(false)} style={styles.tipWrap}>
+          <View style={styles.tipPill}>
+            <Ionicons name="bulb-outline" size={13} color={colors.lime} />
+            <Text style={styles.tipText}>আলো বাড়ান — হাতটা দেখা যাচ্ছে না</Text>
           </View>
         </Pressable>
       ) : null}
@@ -303,15 +391,29 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
         </View>
       </View>
 
-      {/* Progress bar */}
-      <View style={styles.progressTrack} pointerEvents="none">
-        <LinearGradient colors={['#8B5CF6', '#C6F432']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${progress * 100}%` }]} />
-      </View>
+      {/* Progress bar — its own component, so the 4×/s timeUpdate tick
+          re-renders only this thin bar, never the whole VideoPost. */}
+      {mounted ? <VideoProgressBar player={player} duration={duration} /> : null}
     </View>
   );
 }
 
 export const VideoPost = memo(VideoPostImpl);
+
+/**
+ * The progress bar owns the `timeUpdate` subscription: expo-video exposes
+ * playback position only via `useEvent` (React state, 4 ticks/s), so the
+ * only way to stop it re-rendering the whole post is to isolate it here.
+ */
+function VideoProgressBar({ player, duration }: { player: VideoPlayer; duration: number }) {
+  const { currentTime } = useEvent(player, 'timeUpdate', { currentTime: 0, currentLiveTimestamp: null, currentOffsetFromLive: null, bufferedPosition: 0 });
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  return (
+    <View style={styles.progressTrack} pointerEvents="none">
+      <LinearGradient colors={['#8B5CF6', '#C6F432']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${progress * 100}%` }]} />
+    </View>
+  );
+}
 
 function RailButton({ icon, label, onPress, onLongPress, tint, dense }: { icon: IconName; label: string; onPress: () => void; onLongPress?: () => void; tint?: string; dense?: boolean }) {
   return (
@@ -321,6 +423,24 @@ function RailButton({ icon, label, onPress, onLongPress, tint, dense }: { icon: 
       </View>
       <Text style={[styles.railLabel, dense && { fontSize: 11 }]}>{label}</Text>
     </Pressable>
+  );
+}
+
+/** The like button pops (scale 1 → 1.35 → 1) on the UI thread (ঝ). */
+function BouncyRailButton(props: { icon: IconName; label: string; onPress: () => void; tint?: string; dense?: boolean }) {
+  const scale = useSharedValue(1);
+  const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const press = () => {
+    // Reanimated shared values are designed to be assigned from handlers;
+    // the hooks immutability rule does not model them.
+    // eslint-disable-next-line react-hooks/immutability
+    scale.value = withSequence(withTiming(1.35, { duration: 110 }), withSpring(1, { damping: 8, stiffness: 260 }));
+    props.onPress();
+  };
+  return (
+    <AnimatedRe.View style={style}>
+      <RailButton {...props} onPress={press} />
+    </AnimatedRe.View>
   );
 }
 
@@ -348,7 +468,8 @@ function HeartBurst({ x, y, onDone }: { x: number; y: number; onDone: () => void
 
 const styles = StyleSheet.create({
   // Explicit 100% size: on web this lands on a <video> tag, which ignores edge offsets and would keep its own resolution.
-  video: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
+  videoWrap: { ...StyleSheet.absoluteFill },
+  video: { width: '100%', height: '100%' },
   pauseIcon: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   bottomShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 280 },
   rail: { position: 'absolute', right: 10, bottom: 28, alignItems: 'center', gap: 14 },

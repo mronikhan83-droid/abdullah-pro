@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { compact } from '@/lib/format';
@@ -21,8 +20,12 @@ type Props = {
 
 export function VideoGrid({ videos, source, showAuthor, gap = 6, padding = 8 }: Props) {
   // Size tiles from the space we actually get (the app is a narrow column on wide screens).
+  // The width comes straight from the window — the app column is capped at
+  // 520 px in _layout.tsx, so this IS the container width. It used to come
+  // from an onLayout measurement, which sized the tiles twice and made the
+  // whole grid jump once after mount.
   const window = useWindowDimensions();
-  const [width, setWidth] = useState(Math.min(window.width, 520));
+  const width = Math.min(window.width, 520);
   const tile = Math.floor((width - padding * 2 - gap * 2) / 3);
 
   const open = (v: FeedVideo) => {
@@ -31,7 +34,7 @@ export function VideoGrid({ videos, source, showAuthor, gap = 6, padding = 8 }: 
   };
 
   return (
-    <View style={[styles.grid, { gap, paddingHorizontal: padding }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <View style={[styles.grid, { gap, paddingHorizontal: padding }]}>
       {videos.map((v) => (
         <Pressable key={v.id} onPress={() => open(v)} style={({ pressed }) => [{ width: tile, height: tile * 1.4, opacity: pressed ? 0.8 : 1 }]}>
           <View style={styles.tile}>

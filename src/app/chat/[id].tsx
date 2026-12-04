@@ -146,6 +146,9 @@ export default function ChatScreen() {
             inverted
             keyExtractor={(m) => m.id}
             contentContainerStyle={{ padding: 16, gap: 4, flexGrow: 1 }}
+            // The keyboard opening (or a new message arriving) must not
+            // shove the list: keep the visible content where it is.
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             onEndReached={loadOlder}
             onEndReachedThreshold={0.5}
             ListEmptyComponent={
@@ -168,7 +171,7 @@ export default function ChatScreen() {
                     style={[styles.bubbleRow, mine && { justifyContent: 'flex-end' }]}
                   >
                     <View style={{ maxWidth: '78%', gap: 4, alignItems: mine ? 'flex-end' : 'flex-start' }}>
-                      {item.video_id && <VideoCard message={item} />}
+                      {item.video_id && <VideoCard message={item} justSent={item.id === justSentId} />}
                       {!!item.body && (
                         <View style={[styles.bubble, mine ? styles.mine : styles.theirs, item.id.startsWith('temp-') && { opacity: 0.6 }]}>
                           <Text style={styles.bubbleText}>{item.body}</Text>
@@ -208,7 +211,7 @@ export default function ChatScreen() {
   );
 }
 
-function VideoCard({ message }: { message: Message }) {
+function VideoCard({ message, justSent }: { message: Message; justSent?: boolean }) {
   const v = message.video;
   if (!v) {
     return (
@@ -219,30 +222,37 @@ function VideoCard({ message }: { message: Message }) {
     );
   }
   return (
-    <Pressable
-      onPress={() => router.push({ pathname: '/watch', params: { source: JSON.stringify({ kind: 'single', videoId: v.id }) } })}
-      style={styles.card}
-    >
-      <View style={styles.cardThumb}>
-        {v.thumbnail_url ? (
-          <Image source={v.thumbnail_url} style={StyleSheet.absoluteFill} contentFit="cover" />
-        ) : (
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.primarySoft }]} />
-        )}
-        <Ionicons name="play" size={34} color="rgba(255,255,255,0.9)" />
-      </View>
-      <View style={styles.cardMeta}>
-        <Avatar uri={v.author?.avatar_url} size={24} />
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardUser}>@{v.author?.username}</Text>
-          {!!v.caption && (
-            <Text style={styles.cardCaption} numberOfLines={1}>
-              {v.caption}
-            </Text>
+    <View>
+      <Pressable
+        onPress={() => router.push({ pathname: '/watch', params: { source: JSON.stringify({ kind: 'single', videoId: v.id }) } })}
+        style={[styles.card, justSent && styles.cardJustSent]}
+      >
+        <View style={styles.cardThumb}>
+          {v.thumbnail_url ? (
+            <Image source={v.thumbnail_url} style={StyleSheet.absoluteFill} contentFit="cover" />
+          ) : (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.primarySoft }]} />
           )}
+          <Ionicons name="play" size={34} color="rgba(255,255,255,0.9)" />
         </View>
-      </View>
-    </Pressable>
+        <View style={styles.cardMeta}>
+          <Avatar uri={v.author?.avatar_url} size={24} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardUser}>@{v.author?.username}</Text>
+            {!!v.caption && (
+              <Text style={styles.cardCaption} numberOfLines={1}>
+                {v.caption}
+              </Text>
+            )}
+          </View>
+        </View>
+      </Pressable>
+      {justSent ? (
+        <View style={styles.sentPill}>
+          <Text style={styles.sentText}>✓ Sent</Text>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -258,6 +268,25 @@ const styles = StyleSheet.create({
   theirs: { backgroundColor: colors.surfaceAlt, borderBottomLeftRadius: 6 },
   bubbleText: { color: colors.text, fontSize: 15, lineHeight: 21 },
   card: { width: 230, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: colors.surface },
+  /** A just-sent card glows lime for 2 s (জ), so the send is unmistakable. */
+  cardJustSent: {
+    borderWidth: 1.5,
+    borderColor: colors.lime,
+    shadowColor: colors.lime,
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
+  },
+  sentPill: {
+    alignSelf: 'flex-end',
+    marginTop: 6,
+    backgroundColor: colors.lime,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  sentText: { color: colors.limeText, fontSize: 11, fontWeight: '800' },
   cardGone: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 14 },
   cardThumb: { height: 260, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt },
   cardMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },

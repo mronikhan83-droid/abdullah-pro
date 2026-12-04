@@ -140,6 +140,45 @@ export function reportCameraError(message: string): void {
 /** Timestamp of the first processed frame in this run (for avgFps). */
 let firstFrameAt: number | null = null;
 
+/**
+ * Throttled emit for the per-frame counters (2026-12-04, slowness work).
+ *
+ * `noteGestureFrame` runs on every processed frame (~30/s with a hand in
+ * view) and used to `emit()` every time, so every `useGestureDiagnostics`
+ * subscriber — the debug badge, the hand pill, the corner dot, on every
+ * mounted video — re-rendered 30 times a second. The counters only need to
+ * be shown about twice a second, so counter-only updates emit at most once
+ * per 500 ms; a hand-state change still emits immediately, so the "Hand
+ * seen" pill never lags behind the hand.
+ */
+let lastEmitAt = 0;
+let trailingEmitTimer: ReturnType<typeof setTimeout> | null = null;
+
+function emitThrottled(immediate: boolean) {
+  if (immediate) {
+    lastEmitAt = Date.now();
+    if (trailingEmitTimer !== null) {
+      clearTimeout(trailingEmitTimer);
+      trailingEmitTimer = null;
+    }
+    emit();
+    return;
+  }
+  const now = Date.now();
+  if (now - lastEmitAt >= 500) {
+    lastEmitAt = now;
+    emit();
+    return;
+  }
+  if (trailingEmitTimer === null) {
+    trailingEmitTimer = setTimeout(() => {
+      trailingEmitTimer = null;
+      lastEmitAt = Date.now();
+      emit();
+    }, 500 - (now - lastEmitAt));
+  }
+}
+
 /** Reset the per-run session fields so each camera test starts from zero. */
 export function resetGestureSession(): void {
   firstFrameAt = null;
@@ -160,11 +199,22 @@ export function resetGestureSession(): void {
   emit();
 }
 
-/** Frames the worklet received, reported ~once a second (cumulative). */
-export function reportFramesSeen(total: number): void {
-  if (total === state.framesSeen) return;
-  state = { ...state, framesSeen: total };
-  emit();
+/**
+ * Frames the worklet received, reported as a DELTA (2026-12-04, counter fix).
+ *
+ * The old `reportFramesSeen(total)` took an absolute per-instance total:
+ * each detector instance counts its own received frames from 0, and only
+ * reported when its own count hit a multiple of 30. `frames` (processed)
+ * is global and cumulative across instances, so during swiping — every
+ * video mounts a fresh detector whose counter restarts at 0 — no instance
+ * ever reached 30 and `framesSeen` stayed 0 while `frames` climbed to 912.
+ * Deltas accumulate in the store instead, so `framesSeen` is the session
+ * total across every instance and can never sit below `frames`.
+ */
+export function reportFramesSeenDelta(delta: number): void {
+  if (delta <= 0) return;
+  state = { ...state, framesSeen: state.framesSeen + delta };
+  emitThrottled(false);
 }
 
 /** Record a worklet/frame-processor error (first one wins per session). */
@@ -187,6 +237,7 @@ export function noteGestureFrame(
   // so the first few frames don't show a wild number.
   const elapsedSec = (now - firstFrameAt) / 1000;
   const avgFps = elapsedSec >= 0.5 ? frames / elapsedSec : state.avgFps;
+  const handChanged = hand !== state.lastHand;
   state = {
     ...state,
     frames,
@@ -196,7 +247,8 @@ export function noteGestureFrame(
     lastError: result?.error ?? state.lastError,
     avgFps: Math.round(avgFps * 10) / 10,
   };
-  emit();
+  // A hand appearing/vanishing shows at once; the counters tick ≤2×/s.
+  emitThrottled(handChanged);
 }
 
 /** Record how long a grab took, fist-start → confirmed grab, in ms. */
@@ -207,4 +259,9 @@ export function reportGrabLatency(ms: number): void {
 
 export function useGestureDiagnostics(): GestureDiagnostics {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** Current values, for code that reads them outside React. */
+export function getGestureDiagnostics(): GestureDiagnostics {
+  return state;
 }
