@@ -4,6 +4,7 @@ import { ActivityIndicator, AppState, FlatList, RefreshControl, StyleSheet, Text
 import Animated, { useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
 import { VideoPost } from '@/components/VideoPost';
+import { VideoPreloader } from '@/components/VideoPreloader';
 import { fetchFeed, PAGE_SIZE, type FeedSource } from '@/lib/api';
 import { on } from '@/lib/events';
 import { loadFeedCache, saveFeedCache } from '@/lib/feedCache';
@@ -208,6 +209,14 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
           }
         />
       )}
+      {/* Headless preload (slow-start fix): the two videos beyond the
+          mounted ±1 window buffer ahead into the shared disk cache, so
+          swiping to them starts from cache instead of the network. The
+          mounted window is NOT widened — more mounted posts would mean
+          more standby cameras and detectors. Keyed by video id, so a
+          preloader survives a swipe that only shifts its slot. */}
+      {videos[index + 2] ? <VideoPreloader key={videos[index + 2].id} uri={videos[index + 2].video_url} /> : null}
+      {videos[index + 3] ? <VideoPreloader key={videos[index + 3].id} uri={videos[index + 3].video_url} /> : null}
     </View>
   );
 }

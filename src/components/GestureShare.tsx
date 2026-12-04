@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
-import type { SharedValue } from 'react-native-reanimated';
+import { LinearGradient } from 'expo-linear-gradient';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+  type SharedValue,
+} from 'react-native-reanimated';
 
 import { HandDetector } from './HandDetector';
-import { ReleaseOrb, type ReleasePhase } from './GestureOrb';
+import { HoldCountdownRing, ReleaseOrb, type ReleasePhase } from './GestureOrb';
 import { clearHeld, getGestureSensitivity, grabVideo, stableFramesFor, useGestureShare } from '@/lib/gestureShare';
 import { reportGrabLatency, useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { useDevMode } from '@/lib/devMode';
@@ -98,14 +107,23 @@ export function HandGestureListener({
   return <HandDetector active={active} standby={standby} onState={handleState} />;
 }
 
-/** Small lime pill over a video while that video is held. */
+/** Small lime pill over a video while that video is held, with its thumbnail. */
 export function GrabToast({ videoId }: { videoId: string }) {
-  const { heldVideoId } = useGestureShare();
+  const { heldVideoId, heldThumbnailUri } = useGestureShare();
   if (heldVideoId !== videoId) return null;
   return (
     <View pointerEvents="none" style={styles.toastWrap}>
       <View style={styles.toast}>
-        <Ionicons name="hand-left-outline" size={14} color={colors.limeText} />
+        {heldThumbnailUri ? (
+          <Image
+            source={{ uri: heldThumbnailUri }}
+            style={styles.toastThumb}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+          />
+        ) : (
+          <Ionicons name="hand-left-outline" size={14} color={colors.limeText} />
+        )}
         <Text style={styles.toastText}>Video held · open a chat to send</Text>
       </View>
     </View>
@@ -134,6 +152,22 @@ export function HandSeenIndicator({ active }: { active: boolean }) {
 }
 
 /**
+ * Gentle expanding ring around the status dot while a hand is in view
+ * (UI thread only: scale + opacity repeat, no React state per frame).
+ */
+function DotPulseRing() {
+  const t = useSharedValue(0);
+  useEffect(() => {
+    t.value = withRepeat(withTiming(1, { duration: 1300, easing: Easing.out(Easing.cubic) }), -1);
+  }, [t]);
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.55 * (1 - t.value),
+    transform: [{ scale: 1 + 0.55 * t.value }],
+  }));
+  return <Animated.View pointerEvents="none" style={[styles.dotPulse, style]} />;
+}
+
+/**
  * Corner dot that says the tracker sees the user, on the video and in the
  * chat. Dimmed while the camera runs with no hand in view, a lime ring
  * when a hand is found, filled lime when it's a fist. Small and always in
@@ -158,6 +192,7 @@ export function HandStatusDot({ active, style, onToggle }: { active: boolean; st
       accessibilityLabel="Gesture share on or off"
       accessibilityRole="button"
     >
+      {seen ? <DotPulseRing /> : null}
       <View style={[styles.dot, fist ? styles.dotFist : seen ? styles.dotSeen : styles.dotIdle]}>
         <Ionicons
           name="hand-left-outline"
@@ -211,10 +246,11 @@ export function useHeldRelease(
   send: (videoId: string) => Promise<Message | null>,
   onSent: (saved: Message) => void,
 ) {
-  const { heldVideoId } = useGestureShare();
+  const { heldVideoId, heldThumbnailUri } = useGestureShare();
   const [phase, setPhase] = useState<ReleasePhase>('idle');
   const sendingRef = useRef(false);
   const heldRef = useRef(heldVideoId);
+  const thumbRef = useRef(heldThumbnailUri);
   const sendRef = useRef(send);
   const onSentRef = useRef(onSent);
   const burstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -223,6 +259,7 @@ export function useHeldRelease(
     sendRef.current = send;
     onSentRef.current = onSent;
     heldRef.current = heldVideoId;
+    thumbRef.current = heldThumbnailUri;
   });
 
   useEffect(
@@ -235,6 +272,9 @@ export function useHeldRelease(
   const release = useCallback(async () => {
     const videoId = heldRef.current;
     if (!videoId || sendingRef.current) return;
+    // Capture the thumbnail before clearHeld() drops it, so a failed send
+    // can hold the video again with its thumbnail intact.
+    const thumbnailUri = thumbRef.current;
     sendingRef.current = true;
     setPhase('flying');
     // The hold clears the moment sending starts — not after a wait.
@@ -247,7 +287,7 @@ export function useHeldRelease(
       if (!saved) {
         // send() already showed the error; hold the video again.
         setPhase('idle');
-        grabVideo(videoId);
+        grabVideo(videoId, thumbnailUri);
         return;
       }
       onSentRef.current(saved);
@@ -257,7 +297,7 @@ export function useHeldRelease(
     } catch {
       // Unexpected failure (send() itself never throws): keep the hold.
       setPhase('idle');
-      grabVideo(videoId);
+      grabVideo(videoId, thumbnailUri);
     } finally {
       sendingRef.current = false;
     }
@@ -269,7 +309,10 @@ export function useHeldRelease(
 /**
  * Banner above the chat composer while a video is held.
  *
- * The glowing orb sits at the left while the video is held; when the hand
+ * A purple → lime gradient border (RN has no gradient borders, so an
+ * expo-linear-gradient wrapper with ~1.5 padding around the surface
+ * view). The glowing orb sits at the left — thumbnail crop from the
+ * store, ringed by the 60-second countdown while held; when the hand
  * opens (or Send is tapped) it flies up toward the new message and bursts
  * once the message is saved. Send also sends immediately. The buttons hide
  * while a send is in flight.
@@ -287,20 +330,30 @@ export function HeldBanner({
 }) {
   if (!heldVideoId && phase === 'idle') return null;
   return (
-    <View style={styles.banner}>
-      <ReleaseOrb phase={phase} />
-      <Text style={[styles.bannerText, { flex: 1 }]}>Video held — open your hand to send</Text>
-      {phase === 'idle' ? (
-        <>
-          <Pressable onPress={onSend} style={styles.sendBtn}>
-            <Text style={styles.sendText}>Send</Text>
-          </Pressable>
-          <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
-            <Ionicons name="close" size={18} color={colors.textMuted} />
-          </Pressable>
-        </>
-      ) : null}
-    </View>
+    <LinearGradient
+      colors={[colors.primary, colors.lime]}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 0 }}
+      style={styles.bannerGradient}
+    >
+      <View style={styles.bannerInner}>
+        <HoldCountdownRing size={30}>
+          <ReleaseOrb phase={phase} />
+        </HoldCountdownRing>
+        <Text style={[styles.bannerText, { flex: 1 }]}>Video held — open your hand to send</Text>
+        {phase === 'idle' ? (
+          <>
+            <Pressable onPress={onSend} style={styles.sendBtn}>
+              <Ionicons name="send" size={15} color={colors.limeText} />
+              <Text style={styles.sendText}>Send</Text>
+            </Pressable>
+            <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+              <Ionicons name="close" size={18} color={colors.textMuted} />
+            </Pressable>
+          </>
+        ) : null}
+      </View>
+    </LinearGradient>
   );
 }
 
@@ -321,17 +374,23 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   toastText: { color: colors.limeText, fontSize: 13, fontWeight: '700' },
+  toastThumb: { width: 28, height: 28, borderRadius: 14 },
   seenWrap: { position: 'absolute', top: 118, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
   seenPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(11, 11, 16, 0.75)',
+    backgroundColor: 'rgba(21, 21, 28, 0.85)',
     borderWidth: 1,
     borderColor: colors.lime,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 5,
+    shadowColor: colors.lime,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 4,
   },
   seenText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
   dotWrap: { position: 'absolute', top: 56, right: 12, zIndex: 5 },
@@ -347,6 +406,16 @@ const styles = StyleSheet.create({
   dotIdle: { borderColor: colors.textMuted, opacity: 0.6 },
   dotSeen: { borderColor: colors.lime },
   dotFist: { backgroundColor: colors.lime, borderColor: colors.lime },
+  dotPulse: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    borderColor: colors.lime,
+  },
   debugWrap: { position: 'absolute', top: 152, left: 0, right: 0, alignItems: 'center', zIndex: 5 },
   debugText: {
     color: 'rgba(255,255,255,0.7)',
@@ -358,21 +427,36 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     overflow: 'hidden',
   },
-  banner: {
+  bannerGradient: {
+    marginHorizontal: 12,
+    marginTop: 10,
+    padding: 1.5,
+    borderRadius: radius.lg + 1.5,
+  },
+  bannerInner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginHorizontal: 12,
-    marginTop: 10,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
   bannerText: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
-  sendBtn: { backgroundColor: colors.lime, borderRadius: radius.pill, paddingHorizontal: 16, paddingVertical: 8 },
+  sendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.lime,
+    borderRadius: radius.pill,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    shadowColor: colors.lime,
+    shadowOpacity: 0.45,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
   sendText: { color: colors.limeText, fontSize: 14, fontWeight: '800' },
   closeBtn: { padding: 2 },
 });

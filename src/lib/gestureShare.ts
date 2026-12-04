@@ -31,6 +31,10 @@ export function stableFramesFor(sensitivity: GestureSensitivity): number {
 export type GestureShareState = {
   /** The video grabbed by a fist (or a long-press on Share), if any. */
   heldVideoId: string | null;
+  /** When the current hold started (ms since epoch), or null if nothing held. */
+  heldAt: number | null;
+  /** Thumbnail of the held video, so the hold is recognisable at a glance. */
+  heldThumbnailUri: string | null;
   /** Master switch from Settings. Off means the camera never starts. */
   enabled: boolean;
   /** How eager the fist/open detector is (Settings → Gesture sensitivity). */
@@ -43,9 +47,16 @@ const STORAGE_KEY = 'vybe:gestureShareEnabled';
 const SENSITIVITY_KEY = 'vybe:gestureSensitivity';
 const TIP_KEY = 'vybe:gestureTipSeen';
 /** A held video expires on its own after 60 seconds. */
-const HELD_TTL_MS = 60_000;
+export const HELD_TTL_MS = 60_000;
 
-let state: GestureShareState = { heldVideoId: null, enabled: true, sensitivity: 'balanced', tipSeen: false };
+let state: GestureShareState = {
+  heldVideoId: null,
+  heldAt: null,
+  heldThumbnailUri: null,
+  enabled: true,
+  sensitivity: 'balanced',
+  tipSeen: false,
+};
 const listeners = new Set<() => void>();
 let heldTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -82,7 +93,7 @@ Promise.all([
     if (enabledValue !== null) {
       const enabled = enabledValue === '1';
       next = { ...next, enabled };
-      if (!enabled) next = { ...next, heldVideoId: null };
+      if (!enabled) next = { ...next, heldVideoId: null, heldAt: null, heldThumbnailUri: null };
     }
     if (sensitivityValue === 'fast' || sensitivityValue === 'balanced' || sensitivityValue === 'careful') {
       next = { ...next, sensitivity: sensitivityValue };
@@ -96,14 +107,27 @@ Promise.all([
   })
   .catch(() => {});
 
-/** Hold a video. It clears itself after 60 seconds if never sent. */
-export function grabVideo(id: string) {
+/**
+ * Hold a video. It clears itself after 60 seconds if never sent.
+ *
+ * `thumbnailUri` is the video's thumbnail for the hold UI (orb, toast,
+ * banner). When omitted (`undefined`) for the video already held — the
+ * useHeldRelease failure re-grab — the previous thumbnail is kept instead
+ * of being cleared; an explicit `null` means the video has no thumbnail.
+ */
+export function grabVideo(id: string, thumbnailUri?: string | null) {
   if (!state.enabled) return;
   clearHeldTimer();
-  state = { ...state, heldVideoId: id };
+  const keepThumbnail = thumbnailUri === undefined && id === state.heldVideoId;
+  state = {
+    ...state,
+    heldVideoId: id,
+    heldAt: Date.now(),
+    heldThumbnailUri: keepThumbnail ? state.heldThumbnailUri : (thumbnailUri ?? null),
+  };
   heldTimer = setTimeout(() => {
     heldTimer = null;
-    state = { ...state, heldVideoId: null };
+    state = { ...state, heldVideoId: null, heldAt: null, heldThumbnailUri: null };
     emit();
   }, HELD_TTL_MS);
   emit();
@@ -112,9 +136,15 @@ export function grabVideo(id: string) {
 /** Drop the held video, if any. */
 export function clearHeld() {
   clearHeldTimer();
-  if (state.heldVideoId === null) return;
-  state = { ...state, heldVideoId: null };
+  if (state.heldVideoId === null && state.heldAt === null && state.heldThumbnailUri === null) return;
+  state = { ...state, heldVideoId: null, heldAt: null, heldThumbnailUri: null };
   emit();
+}
+
+/** Milliseconds left on the current hold (0 when nothing is held). */
+export function heldRemainingMs(): number {
+  if (state.heldAt === null) return 0;
+  return Math.max(0, HELD_TTL_MS - (Date.now() - state.heldAt));
 }
 
 /**
@@ -125,7 +155,7 @@ export async function setGestureShareEnabled(enabled: boolean): Promise<void> {
   state = { ...state, enabled };
   if (!enabled) {
     clearHeldTimer();
-    state = { ...state, heldVideoId: null };
+    state = { ...state, heldVideoId: null, heldAt: null, heldThumbnailUri: null };
   }
   emit();
   try {

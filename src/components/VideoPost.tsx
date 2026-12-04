@@ -1,14 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { memo, useEffect, useRef, useState } from 'react';
-import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { ActivityIndicator, Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { useEvent } from 'expo';
 import AnimatedRe, {
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
   withSequence,
   withSpring,
   withTiming,
@@ -70,6 +72,13 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
       p.muted = Platform.OS === 'web';
     },
   );
+
+  // Loading state (slow-start fix): while the player is still buffering
+  // the poster overlay below shows the thumbnail + spinner instead of a
+  // black screen. 'readyToPlay' means enough data is buffered to start.
+  // (useEvent yields null until the first event fires.)
+  const statusEvent = useEvent(player, 'statusChange', { status: 'loading' });
+  const status = statusEvent?.status ?? 'loading';
 
   const [userPaused, setUserPaused] = useState(false);
   // Reset a manual pause when the post leaves the screen (state adjusted during render, per React docs).
@@ -157,8 +166,10 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   const videoAnimStyle = useAnimatedStyle(() => ({ transform: [{ scale: videoScale.value }] }));
 
   // Grab the video: long-press Share, or close a fist in front of the camera.
+  // The thumbnail goes into the store so the docked orb, the toast and the
+  // chat banner can show which video is held (graphics overhaul, 2026-12-04).
   const grab = () => {
-    grabVideo(video.id);
+    grabVideo(video.id, video.thumbnail_url);
     // Reanimated shared values are designed to be assigned from handlers;
     // the hooks immutability rule does not model them.
     // eslint-disable-next-line react-hooks/immutability
@@ -253,6 +264,11 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
             contentFit="cover"
             nativeControls={false}
             surfaceType="textureView"
+          />
+          <VideoPosterOverlay
+            thumbnailUri={video.thumbnail_url}
+            ready={status === 'readyToPlay'}
+            error={status === 'error'}
           />
         </AnimatedRe.View>
       )}
@@ -373,6 +389,56 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
 export const VideoPost = memo(VideoPostImpl);
 
 /**
+ * Poster + loading state (slow-start fix).
+ *
+ * While the player buffers, the screen used to be pure black — no poster,
+ * no spinner — so even a 1–2 s buffer felt like "nothing happens". Now
+ * the video's thumbnail shows with a gentle pulse and a small spinner,
+ * and fades out the moment the player reports readyToPlay. On error the
+ * poster stays (better than black) without the spinner. Unmounts 350 ms
+ * after the fade so the thumbnail doesn't sit in memory; remounts fresh
+ * if the player ever has to buffer again.
+ */
+function VideoPosterOverlay({ thumbnailUri, ready, error }: { thumbnailUri: string | null; ready: boolean; error: boolean }) {
+  const [gone, setGone] = useState(false);
+  const opacity = useSharedValue(1);
+  const pulse = useSharedValue(0.55);
+  useEffect(() => {
+    opacity.value = withTiming(ready ? 0 : 1, { duration: 300 });
+  }, [ready, opacity]);
+  useEffect(() => {
+    if (!ready) return undefined;
+    const t = setTimeout(() => setGone(true), 350);
+    return () => clearTimeout(t);
+  }, [ready]);
+  useEffect(() => {
+    pulse.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
+  }, [pulse]);
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  // Show the poster again if the player has to buffer anew (state
+  // adjusted during render, per React docs — same pattern as the pause
+  // reset in VideoPostImpl).
+  if (!ready && gone) {
+    setGone(false);
+  }
+  if (gone) return null;
+  return (
+    <AnimatedRe.View pointerEvents="none" style={[styles.posterWrap, style]}>
+      {thumbnailUri ? (
+        <AnimatedRe.View style={[StyleSheet.absoluteFill, pulseStyle]}>
+          <Image source={{ uri: thumbnailUri }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" />
+        </AnimatedRe.View>
+      ) : (
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]} />
+      )}
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.35)' }]} />
+      {!error ? <ActivityIndicator color={colors.lime} style={styles.posterSpinner} /> : null}
+    </AnimatedRe.View>
+  );
+}
+
+/**
  * The progress bar owns the `timeUpdate` subscription: expo-video exposes
  * playback position only via `useEvent` (React state, 4 ticks/s), so the
  * only way to stop it re-rendering the whole post is to isolate it here.
@@ -442,6 +508,8 @@ const styles = StyleSheet.create({
   // Explicit 100% size: on web this lands on a <video> tag, which ignores edge offsets and would keep its own resolution.
   videoWrap: { ...StyleSheet.absoluteFill },
   video: { width: '100%', height: '100%' },
+  posterWrap: { ...StyleSheet.absoluteFill },
+  posterSpinner: { position: 'absolute', top: '45%', left: 0, right: 0 },
   pauseIcon: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   bottomShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 280 },
   rail: { position: 'absolute', right: 10, bottom: 28, alignItems: 'center', gap: 14 },
