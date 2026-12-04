@@ -18,7 +18,6 @@ import { Avatar, type IconName } from '@/components/ui';
 import { GrabToast, CameraDebugBadge, HandGestureListener, HandSeenIndicator, HandStatusDot } from '@/components/GestureShare';
 import { GrabOrb, GrabProgressRing } from '@/components/GestureOrb';
 import { grabVideo, markGestureTipSeen, setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
-import { useGestureDiagnostics } from '@/lib/gestureDiagnostics';
 import { useDevMode } from '@/lib/devMode';
 import { claimPlaying, releasePlaying, useCurrentlyPlayingId } from '@/lib/playback';
 import { Alert } from '@/lib/alert';
@@ -192,25 +191,6 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
     return () => clearTimeout(t);
   }, [tipActive]);
 
-  // Dim-light tip (ছ.6): the camera is running and has processed many
-  // frames, but no hand has ever been seen this session. Best available
-  // proxy for "too dark to detect" — shown once per mount, dismissible.
-  // Latched during render (same pattern as the first-time tip above):
-  // the effect below only runs the auto-hide timer.
-  const diag = useGestureDiagnostics();
-  const [dimTipShown, setDimTipShown] = useState(false);
-  const [dimTipVisible, setDimTipVisible] = useState(false);
-  const showDimTip = active && screenFocused && gestureEnabled && !dimTipShown && diag.frames > 60 && diag.handsFound === 0;
-  if (showDimTip) {
-    setDimTipShown(true);
-    setDimTipVisible(true);
-  }
-  useEffect(() => {
-    if (!dimTipVisible) return;
-    const t = setTimeout(() => setDimTipVisible(false), 5000);
-    return () => clearTimeout(t);
-  }, [dimTipVisible]);
-
   const devMode = useDevMode();
 
   const confirmDelete = () =>
@@ -341,14 +321,6 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
           <View style={styles.tipPill}>
             <Ionicons name="hand-left-outline" size={13} color={colors.lime} />
             <Text style={styles.tipText}>হাত খুলুন, তারপর মুঠো করুন</Text>
-          </View>
-        </Pressable>
-      ) : null}
-      {dimTipVisible && active && screenFocused ? (
-        <Pressable onPress={() => setDimTipVisible(false)} style={styles.tipWrap}>
-          <View style={styles.tipPill}>
-            <Ionicons name="bulb-outline" size={13} color={colors.lime} />
-            <Text style={styles.tipText}>আলো বাড়ান — হাতটা দেখা যাচ্ছে না</Text>
           </View>
         </Pressable>
       ) : null}

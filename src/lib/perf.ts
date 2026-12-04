@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { useFrameCallback } from 'react-native-reanimated';
+import { runOnJS, useFrameCallback, useSharedValue } from 'react-native-reanimated';
 
 /**
  * Simple-animation mode for weaker phones (2026-12-04, share animation).
@@ -15,7 +15,6 @@ import { useFrameCallback } from 'react-native-reanimated';
  */
 
 let simple = false;
-let probed = false;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -45,22 +44,36 @@ export function setSimpleAnimations(on: boolean): void {
 }
 
 /**
- * Sample UI-thread frame times while `active`, once per app session.
+ * Sample UI-thread frame times while `active`, once per probe run.
  * Call it from the grab/release animation: if the phone can't hold ~45 fps
  * during the effect, later effects run the simple variant instead.
+ *
+ * NOTE (2026-12-04, crash fix): the probe state MUST live in shared
+ * values. The first version kept it in module-level `let` variables and
+ * assigned `probed = true` inside the `useFrameCallback` worklet. The
+ * worklets Babel plugin captures closure variables as
+ * `const {...} = this.__closure`, so that assignment made the generated
+ * worklet code unparseable for Hermes ("invalid assignment left-hand
+ * side") — the UI runtime threw a CppException the moment GrabOrb mounted
+ * (first fist grab) and the app was killed. Proven locally by
+ * Hermes-parsing every worklet code string in the app (20 in total): this
+ * was the only one that failed. The verdict now crosses to JS via `runOnJS` —
+ * a plain JS call from a worklet would also have failed at runtime.
+ * See scripts/check-worklets.cjs, which guards against a repeat.
  */
 export function useAnimationFpsProbe(active: boolean): void {
+  const probedSV = useSharedValue(false);
+  const samplesSV = useSharedValue<number[]>([]);
   useFrameCallback((frameInfo) => {
-    if (!active || probed) return;
+    if (!active || probedSV.value) return;
     const dt = frameInfo.timeSincePreviousFrame ?? 0;
-    if (dt > 0 && dt < 250) probeSamples.push(dt);
-    if (probeSamples.length >= 40) {
-      probed = true;
-      const avg = probeSamples.reduce((a, b) => a + b, 0) / probeSamples.length;
-      if (avg > 22) setSimpleAnimations(true);
+    if (dt <= 0 || dt >= 250) return;
+    const next = [...samplesSV.value, dt];
+    samplesSV.value = next;
+    if (next.length >= 40) {
+      probedSV.value = true;
+      const avg = next.reduce((a, b) => a + b, 0) / next.length;
+      if (avg > 22) runOnJS(setSimpleAnimations)(true);
     }
   }, active);
 }
-
-/** Frame-time samples for the one probe run (module-level: the callback must survive re-renders). */
-const probeSamples: number[] = [];

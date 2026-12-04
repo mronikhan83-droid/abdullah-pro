@@ -97,8 +97,7 @@ answers quickest but may trigger by mistake. The **Developer menu** in
 Settings (tap "About VYBE" 7 times) shows the measured **Avg FPS** and
 **Grab time** (first fist frame → confirmed grab, in ms), so the speed can
 be checked on the phone. The first time a video plays, a one-time tip says
-"হাত খুলুন, তারপর মুঠো করুন"; if the camera runs for a while without ever
-seeing a hand, a small "আলো বাড়ান" tip appears instead.
+"হাত খুলুন, তারপর মুঠো করুন".
 
 **Network:** all Supabase calls go through one wrapper (12 s read / 15 s
 write timeout, 2 backoff retries on safe reads only, duplicate requests
@@ -132,7 +131,12 @@ frames leave the phone. The Android system navigation bar is forced black
 with light buttons by the local `plugins/withNavigationBar` config plugin
 (styles.xml), and the Home tab bar is pure #000 — no new package was added
 for either; `expo-navigation-bar` / `expo-system-ui` would give runtime
-control instead, if approved later.
+control instead, if approved later. Worklet safety: a worklet Hermes
+cannot parse kills the whole app with a native crash the moment it is
+scheduled (no try/catch can save it) — on 2026-12-04 exactly that happened
+with the FPS probe worklet. Run `npm run check-worklets` (scripts/
+check-worklets.cjs) before a build: it Hermes-parses every worklet in the
+app and fails if any is broken.
 
 - ~~**Phase 2a:** direct messages, comment replies and likes, report and block.~~ Done.
 - **Phase 2b (needs a development build, not Expo Go):** push notifications and a video editor (trim, music, text, filters). Also a moderation dashboard for reports.
