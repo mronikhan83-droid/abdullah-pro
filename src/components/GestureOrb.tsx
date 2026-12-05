@@ -15,7 +15,7 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
-import { Circle, Defs, Path, Stop, Svg, LinearGradient as SvgLinearGradient } from 'react-native-svg';
+import { Circle, Defs, Path, RadialGradient, Rect, Stop, Svg, LinearGradient as SvgLinearGradient } from 'react-native-svg';
 
 import { useAnimationFpsProbe, useSimpleAnimations } from '@/lib/perf';
 import { HELD_TTL_MS, heldRemainingMs, useGestureShare } from '@/lib/gestureShare';
@@ -36,7 +36,7 @@ export type ReleasePhase = 'idle' | 'flying' | 'burst';
  * known (জ), so the held video is recognisable at a glance; otherwise it
  * shows the play mark.
  */
-export function Orb({ size = 44, thumbnailUri }: { size?: number; thumbnailUri?: string | null }) {
+export function Orb({ size = 44, thumbnailUri, haloPulse }: { size?: number; thumbnailUri?: string | null; haloPulse?: SharedValue<number> }) {
   const spin = useSharedValue(0);
   const reduceMotion = useReducedMotion();
   useEffect(() => {
@@ -44,19 +44,31 @@ export function Orb({ size = 44, thumbnailUri }: { size?: number; thumbnailUri?:
     spin.value = withRepeat(withTiming(360, { duration: 14000, easing: Easing.linear }), -1);
   }, [spin, reduceMotion]);
   const spinStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${spin.value}deg` }] }));
+  // Stronger glow pulse while held: the outer halo breathes with the
+  // dock pulse (haloPulse 1 → 1.1). Without it the halo stays static.
+  const haloStyle = useAnimatedStyle(() => {
+    if (!haloPulse) return {};
+    const p = haloPulse.value - 1;
+    return { transform: [{ scale: 1 + p * 2 }], opacity: 0.13 + p * 1.2 };
+  });
   const ringSize = size * 1.3;
+  const ringR = ringSize / 2 - 1;
+  const ringC = 2 * Math.PI * ringR;
   return (
     <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
       {/* Layered glow: lime halo, purple halo, lime halo. */}
-      <View
-        style={{
-          position: 'absolute',
-          width: size * 2.1,
-          height: size * 2.1,
-          borderRadius: size * 1.05,
-          backgroundColor: colors.lime,
-          opacity: 0.13,
-        }}
+      <Animated.View
+        style={[
+          {
+            position: 'absolute',
+            width: size * 2.1,
+            height: size * 2.1,
+            borderRadius: size * 1.05,
+            backgroundColor: colors.lime,
+            opacity: 0.13,
+          },
+          haloStyle,
+        ]}
       />
       <View
         style={{
@@ -78,21 +90,39 @@ export function Orb({ size = 44, thumbnailUri }: { size?: number; thumbnailUri?:
           opacity: 0.16,
         }}
       />
-      {/* Slow rotating dashed ring around the orb (static with Reduce motion). */}
+      {/* Slow rotating dashed ring around the orb (static with Reduce motion),
+          with a purple → lime gradient arc sweeping over it. */}
       <Animated.View
         pointerEvents="none"
         style={[{ position: 'absolute', width: ringSize, height: ringSize }, spinStyle]}
       >
         <Svg width={ringSize} height={ringSize} viewBox={`0 0 ${ringSize} ${ringSize}`}>
+          <Defs>
+            <SvgLinearGradient id="orbSweepGrad" x1="0" y1="0" x2="1" y2="1">
+              <Stop offset="0" stopColor={colors.primary} />
+              <Stop offset="1" stopColor={colors.lime} />
+            </SvgLinearGradient>
+          </Defs>
           <Circle
             cx={ringSize / 2}
             cy={ringSize / 2}
-            r={ringSize / 2 - 1}
+            r={ringR}
             stroke={colors.primary}
             strokeWidth={1.5}
             fill="none"
             strokeDasharray="3 7"
             opacity={0.8}
+          />
+          <Circle
+            cx={ringSize / 2}
+            cy={ringSize / 2}
+            r={ringR}
+            stroke="url(#orbSweepGrad)"
+            strokeWidth={2.5}
+            fill="none"
+            strokeDasharray={`30 ${ringC - 30}`}
+            strokeLinecap="round"
+            opacity={0.95}
           />
         </Svg>
       </Animated.View>
@@ -276,21 +306,110 @@ function Flash() {
 }
 
 /**
+ * Soft purple vignette flash across the whole video at the grab moment:
+ * a radial gradient (clear centre, violet edges) fading out over ~600 ms.
+ * Mounts with the grab and never replays until the next grab.
+ */
+export function GrabVignette() {
+  const reduceMotion = useReducedMotion();
+  const o = useSharedValue(1);
+  useEffect(() => {
+    o.value = withTiming(0, { duration: 600, easing: Easing.out(Easing.cubic) });
+  }, [o]);
+  const style = useAnimatedStyle(() => ({ opacity: o.value }));
+  if (reduceMotion) return null;
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, style]}>
+      <Svg width="100%" height="100%">
+        <Defs>
+          <RadialGradient id="grabVignette" cx="50%" cy="50%" r="75%">
+            <Stop offset="0%" stopColor={colors.primary} stopOpacity={0} />
+            <Stop offset="60%" stopColor={colors.primary} stopOpacity={0.06} />
+            <Stop offset="100%" stopColor={colors.primary} stopOpacity={0.32} />
+          </RadialGradient>
+        </Defs>
+        <Rect x={0} y={0} width="100%" height="100%" fill="url(#grabVignette)" />
+      </Svg>
+    </Animated.View>
+  );
+}
+
+/** One expanding ripple ring across the video at the grab moment. */
+export function GrabRipple() {
+  const reduceMotion = useReducedMotion();
+  const t = useSharedValue(0);
+  useEffect(() => {
+    t.value = withTiming(1, { duration: 850, easing: Easing.out(Easing.cubic) });
+  }, [t]);
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.85 * (1 - t.value),
+    transform: [{ scale: 0.25 + 2.75 * t.value }],
+  }));
+  if (reduceMotion) return null;
+  return <Animated.View pointerEvents="none" style={[styles.ripple, style]} />;
+}
+
+/**
+ * Comet trail streaming behind the orb as it docks: five sparks above the
+ * orb that converge on the dock and fade as the entry completes. Rendered
+ * as a sibling of the orb (not a child), so the orb's own scale does not
+ * blow the sparks up mid-flight. `entry` is the GrabOrb entry progress
+ * (0 at the video centre, 1 docked); `startY` is the dock-to-centre
+ * distance (negative). UI thread only.
+ */
+function CometTrail({ entry, startY }: { entry: SharedValue<number>; startY: number }) {
+  return (
+    <>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <TrailDot key={i} i={i} entry={entry} startY={startY} />
+      ))}
+    </>
+  );
+}
+
+function TrailDot({ i, entry, startY }: { i: number; entry: SharedValue<number>; startY: number }) {
+  const size = 7 - i;
+  const color = i % 2 === 0 ? colors.lime : colors.primary;
+  const style = useAnimatedStyle(() => ({
+    opacity: Math.max(0, (1 - entry.value) * (0.85 - i * 0.16)),
+    transform: [{ translateY: (1 - entry.value) * startY - (12 + i * 16) }],
+  }));
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.trailDot,
+        { width: size, height: size, borderRadius: size / 2, backgroundColor: color, marginLeft: -size / 2, marginTop: -size / 2 },
+        style,
+      ]}
+    />
+  );
+}
+
+/**
  * Countdown ring around a held orb: depletes from the grab time over the
  * 60-second hold, with the remaining seconds as small text when asked.
  * Ticks once per second (plain setInterval, no worklet). When nothing is
  * held (expired, sent, or cleared) it renders only its children, so the
  * orb outlives the ring instead of the other way round.
+ *
+ * `labelPosition`: 'below' (chat banner, where the banner padding absorbs
+ * it) or 'above' (docked orb on the video — the label used to sit 18 px
+ * below the dock, where it could collide with the caption block; above it
+ * is open video). In the last 10 seconds the whole ring pulses gently
+ * and the seconds go bigger and bolder.
  */
 export function HoldCountdownRing({
   size,
   strokeWidth = 3,
   showSeconds = false,
+  labelPosition = 'below',
   children,
 }: {
   size: number;
   strokeWidth?: number;
   showSeconds?: boolean;
+  labelPosition?: 'above' | 'below';
   children: ReactNode;
 }) {
   const { heldAt } = useGestureShare();
@@ -304,13 +423,21 @@ export function HoldCountdownRing({
     return () => clearInterval(timer);
   }, [heldAt]);
   const remainingMs = heldRemainingMs();
+  const urgent = remainingMs > 0 && remainingMs <= 10_000;
+  const urgentPulse = useSharedValue(0);
+  useEffect(() => {
+    urgentPulse.value = urgent
+      ? withRepeat(withTiming(1, { duration: 500 }), -1, true)
+      : withTiming(0, { duration: 200 });
+  }, [urgent, urgentPulse]);
+  const urgentStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + 0.06 * urgentPulse.value }] }));
   const total = size + 12;
   const r = total / 2 - strokeWidth / 2;
   const c = 2 * Math.PI * r;
   if (heldAt === null) return <>{children}</>;
   const fraction = Math.max(0, Math.min(1, remainingMs / HELD_TTL_MS));
   return (
-    <View style={{ width: total, height: total, alignItems: 'center', justifyContent: 'center' }}>
+    <Animated.View style={[{ width: total, height: total, alignItems: 'center', justifyContent: 'center' }, urgentStyle]}>
       <Svg width={total} height={total} viewBox={`0 0 ${total} ${total}`} style={{ position: 'absolute' }}>
         <Circle
           cx={total / 2}
@@ -336,9 +463,17 @@ export function HoldCountdownRing({
       </Svg>
       {children}
       {showSeconds ? (
-        <Text style={styles.countdownText}>{Math.ceil(remainingMs / 1000)}s</Text>
+        <Text
+          style={[
+            styles.countdownText,
+            labelPosition === 'above' ? styles.countdownTextAbove : styles.countdownTextBelow,
+            urgent && styles.countdownTextUrgent,
+          ]}
+        >
+          {Math.ceil(remainingMs / 1000)}s
+        </Text>
       ) : null}
-    </View>
+    </Animated.View>
   );
 }
 
@@ -392,19 +527,22 @@ export function GrabOrb({ videoHeight, thumbnailUri }: { videoHeight: number; th
   }));
 
   return (
-    <Animated.View pointerEvents="none" style={[styles.grabOrb, style]}>
-      {!reduceMotion && !simple ? (
-        <>
-          <Shockwave size={64} />
-          <Shockwave size={88} delay={180} />
-        </>
-      ) : null}
-      {!reduceMotion ? <Flash /> : null}
-      {!reduceMotion ? <InwardParticles count={simple ? 4 : 14} /> : null}
-      <HoldCountdownRing size={44} showSeconds>
-        <Orb size={44} thumbnailUri={thumbnailUri} />
-      </HoldCountdownRing>
-    </Animated.View>
+    <View pointerEvents="none" style={styles.grabOrb}>
+      {!reduceMotion ? <CometTrail entry={entry} startY={startY} /> : null}
+      <Animated.View pointerEvents="none" style={[styles.grabOrbInner, style]}>
+        {!reduceMotion && !simple ? (
+          <>
+            <Shockwave size={64} />
+            <Shockwave size={88} delay={180} />
+          </>
+        ) : null}
+        {!reduceMotion ? <Flash /> : null}
+        {!reduceMotion ? <InwardParticles count={simple ? 4 : 14} /> : null}
+        <HoldCountdownRing size={44} showSeconds labelPosition="above">
+          <Orb size={44} thumbnailUri={thumbnailUri} haloPulse={pulse} />
+        </HoldCountdownRing>
+      </Animated.View>
+    </View>
   );
 }
 
@@ -494,6 +632,47 @@ export function GrabProgressRing({ progressSV }: { progressSV: SharedValue<numbe
   );
 }
 
+/**
+ * Trailing sparks along the release flight path: each spark appears as
+ * the orb passes its point on the curve and fades behind it. Siblings of
+ * the moving orb (not children), so they stay where the orb was instead
+ * of travelling with it. UI thread only.
+ */
+function FlightParticles({ fly }: { fly: SharedValue<number> }) {
+  return (
+    <>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <FlightParticle key={i} i={i} fly={fly} />
+      ))}
+    </>
+  );
+}
+
+function FlightParticle({ i, fly }: { i: number; fly: SharedValue<number> }) {
+  const size = 6 - i;
+  const style = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, fly.value * 1.6 - i * 0.22));
+    return {
+      opacity: (1 - p) * 0.75,
+      transform: [
+        { translateX: Math.sin(p * Math.PI) * 26 },
+        { translateY: -130 * p },
+        { scale: 1 - p * 0.3 },
+      ],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.flightParticle,
+        { width: size, height: size, borderRadius: size / 2, backgroundColor: PARTICLE_COLORS[i % PARTICLE_COLORS.length], marginLeft: -size / 2, marginTop: -size / 2 },
+        style,
+      ]}
+    />
+  );
+}
+
 const TRAIL_LENGTH = 140;
 
 /**
@@ -503,13 +682,15 @@ const TRAIL_LENGTH = 140;
  * showing the held video's thumbnail from the store (kept through the
  * flight, so it never pops to the play mark mid-send). Flying: when the
  * hand opens (or Send is tapped) it lifts out of the banner toward the
- * new message's place at the bottom of the list, drawing a purple → lime
- * gradient trail (svg path) behind it. Burst: once the message is saved
- * it flashes open (scale + fade) with a ripple, a ring, and 8 sparks
- * bursting outward — the video card then springs in behind it. No "sent"
- * is shown before the save.
+ * new message's place at the bottom of the list along a gentle curve
+ * (bowing out to the side, with sparks trailing behind it), drawing a
+ * purple → lime gradient trail behind it. Burst: once the message is
+ * saved it flashes open (scale + fade) with a ripple, a ring, and 12
+ * sparks bursting outward — the video card then springs in behind it.
+ * No "sent" is shown before the save.
  *
- * Simple mode drops the trail; Reduce motion is a plain fade.
+ * Simple mode drops the trail and the flight sparks; Reduce motion is a
+ * plain fade.
  */
 export function ReleaseOrb({ phase }: { phase: ReleasePhase }) {
   const fly = useSharedValue(0);
@@ -550,52 +731,61 @@ export function ReleaseOrb({ phase }: { phase: ReleasePhase }) {
   const style = useAnimatedStyle(() => ({
     opacity: 1 - burst.value,
     transform: [
+      // Gentle curve: the orb bows out to the side mid-flight and tilts
+      // slightly, instead of rising in a straight line.
+      { translateX: reduceMotion ? 0 : Math.sin(fly.value * Math.PI) * 26 },
       { translateY: reduceMotion ? 0 : -130 * fly.value },
+      { rotate: reduceMotion ? '0deg' : `${-6 * fly.value}deg` },
       { scale: (1 + 0.5 * burst.value) * pulse.value },
     ],
   }));
 
   return (
-    <Animated.View style={style}>
-      {!simple && !reduceMotion ? (
-        <Animated.View pointerEvents="none" style={[styles.trailWrap, trailStyle]}>
-          <Svg width={40} height={140} viewBox="0 0 40 140">
-            <Defs>
-              <SvgLinearGradient id="releaseTrailGrad" x1="0" y1="1" x2="0" y2="0">
-                <Stop offset="0" stopColor={colors.primary} />
-                <Stop offset="1" stopColor={colors.lime} />
-              </SvgLinearGradient>
-            </Defs>
-            <AnimatedPath
-              d="M 20 140 Q 26 70 20 6"
-              stroke="url(#releaseTrailGrad)"
-              strokeWidth={2}
-              fill="none"
-              strokeDasharray={TRAIL_LENGTH}
-              strokeLinecap="round"
-              animatedProps={trailProps}
-            />
-          </Svg>
-        </Animated.View>
-      ) : null}
-      <Orb size={30} thumbnailUri={thumb} />
-      {phase === 'burst' && !reduceMotion ? (
-        simple ? (
-          <Shockwave size={56} />
-        ) : (
-          <>
+    <View style={styles.releaseWrap}>
+      {!simple && !reduceMotion && phase === 'flying' ? <FlightParticles fly={fly} /> : null}
+      <Animated.View style={style}>
+        {!simple && !reduceMotion ? (
+          <Animated.View pointerEvents="none" style={[styles.trailWrap, trailStyle]}>
+            <Svg width={40} height={140} viewBox="0 0 40 140">
+              <Defs>
+                <SvgLinearGradient id="releaseTrailGrad" x1="0" y1="1" x2="0" y2="0">
+                  <Stop offset="0" stopColor={colors.primary} />
+                  <Stop offset="1" stopColor={colors.lime} />
+                </SvgLinearGradient>
+              </Defs>
+              <AnimatedPath
+                d="M 20 140 Q 26 70 20 6"
+                stroke="url(#releaseTrailGrad)"
+                strokeWidth={2}
+                fill="none"
+                strokeDasharray={TRAIL_LENGTH}
+                strokeLinecap="round"
+                animatedProps={trailProps}
+              />
+            </Svg>
+          </Animated.View>
+        ) : null}
+        <Orb size={30} thumbnailUri={thumb} />
+        {phase === 'burst' && !reduceMotion ? (
+          simple ? (
             <Shockwave size={56} />
-            <Shockwave size={84} delay={100} />
-            <BurstParticles count={8} />
-          </>
-        )
-      ) : null}
-    </Animated.View>
+          ) : (
+            <>
+              <Shockwave size={56} />
+              <Shockwave size={84} delay={100} />
+              <Shockwave size={110} delay={200} />
+              <BurstParticles count={12} />
+            </>
+          )
+        ) : null}
+      </Animated.View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   grabOrb: { position: 'absolute', bottom: 110, alignSelf: 'center', zIndex: 6 },
+  grabOrbInner: { alignItems: 'center', justifyContent: 'center' },
   ringWrap: { position: 'absolute', top: '50%', left: '50%', marginLeft: -48, marginTop: -48, zIndex: 6 },
   ringOrb: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   particle: { position: 'absolute', left: '50%', top: '50%', alignItems: 'center', justifyContent: 'center' },
@@ -624,7 +814,6 @@ const styles = StyleSheet.create({
   },
   countdownText: {
     position: 'absolute',
-    bottom: -18,
     fontSize: 11,
     fontWeight: '800',
     color: colors.lime,
@@ -634,5 +823,23 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     overflow: 'hidden',
   },
+  countdownTextBelow: { bottom: -18 },
+  countdownTextAbove: { top: -18 },
+  countdownTextUrgent: { fontSize: 13, fontWeight: '900' },
   trailWrap: { position: 'absolute', bottom: 26, left: -5 },
+  releaseWrap: { alignItems: 'center', justifyContent: 'center' },
+  trailDot: { position: 'absolute', left: '50%', top: '50%' },
+  flightParticle: { position: 'absolute', left: 15, top: 15 },
+  ripple: {
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
+    width: 320,
+    height: 320,
+    marginLeft: -160,
+    marginTop: -160,
+    borderRadius: 160,
+    borderWidth: 2,
+    borderColor: colors.lime,
+  },
 });

@@ -4,9 +4,9 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
-import { useEvent } from 'expo';
+import { useEvent, useEventListener } from 'expo';
 import AnimatedRe, {
   useAnimatedStyle,
   useSharedValue,
@@ -18,7 +18,7 @@ import AnimatedRe, {
 
 import { Avatar, type IconName } from '@/components/ui';
 import { GrabToast, CameraDebugBadge, HandGestureListener, HandSeenIndicator, HandStatusDot } from '@/components/GestureShare';
-import { GrabOrb, GrabProgressRing } from '@/components/GestureOrb';
+import { GrabOrb, GrabProgressRing, GrabRipple, GrabVignette } from '@/components/GestureOrb';
 import { grabVideo, markGestureTipSeen, setGestureShareEnabled, useGestureShare } from '@/lib/gestureShare';
 import { useDevMode } from '@/lib/devMode';
 import { claimPlaying, releasePlaying, useCurrentlyPlayingId } from '@/lib/playback';
@@ -43,6 +43,8 @@ type Props = {
   screenFocused: boolean;
   meId?: string;
   onChange: (video: FeedVideo) => void;
+  /** The active video played to the end — the feed may advance to the next one. */
+  onEnded?: (videoId: string) => void;
 };
 
 const DOUBLE_TAP_MS = 260;
@@ -62,7 +64,7 @@ function setPlayerPlaying(player: VideoPlayer, playing: boolean, muted: boolean,
   }
 }
 
-function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, onChange }: Props) {
+function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, onChange, onEnded }: Props) {
   const player = useVideoPlayer(
     mounted ? { uri: video.video_url, useCaching: true } : null,
     (p) => {
@@ -162,8 +164,11 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   const share = () => router.push({ pathname: '/share/[id]', params: { id: video.id } });
 
   // The video frame shrinks slightly into the orb on grab (জ) — UI thread only.
+  // A small tilt joins the shrink, so the card feels like it is being
+  // picked up off the screen (graphics, 2026-12-05).
   const videoScale = useSharedValue(1);
-  const videoAnimStyle = useAnimatedStyle(() => ({ transform: [{ scale: videoScale.value }] }));
+  const videoRotate = useSharedValue(0);
+  const videoAnimStyle = useAnimatedStyle(() => ({ transform: [{ scale: videoScale.value }, { rotate: `${videoRotate.value}deg` }] }));
 
   // Grab the video: long-press Share, or close a fist in front of the camera.
   // The thumbnail goes into the store so the docked orb, the toast and the
@@ -174,6 +179,8 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
     // the hooks immutability rule does not model them.
     // eslint-disable-next-line react-hooks/immutability
     videoScale.value = withSequence(withTiming(0.94, { duration: 150 }), withSpring(1, { damping: 14, stiffness: 220 }));
+    // eslint-disable-next-line react-hooks/immutability
+    videoRotate.value = withSequence(withTiming(-2, { duration: 150 }), withSpring(0, { damping: 14, stiffness: 220 }));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   };
 
@@ -183,6 +190,62 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
   // writes it from the frame processor path and the ring reads it on the
   // UI thread — no React state, no re-render per frame.
   const grabProgressSV = useSharedValue(0);
+
+  // ── Auto-advance (2026-12-05): when the active video ends, the feed
+  // moves to the next one instead of looping forever (loop stays true, so
+  // the last video and the guarded cases below keep looping as before).
+  //
+  // End signal, proven in the installed expo-video native source:
+  // - iOS emits `playToEnd` even with loop on (VideoPlayer.swift
+  //   onPlayedToEnd emits first, then seeks to zero when looping).
+  // - Android implements loop as ExoPlayer REPEAT_MODE_ONE
+  //   (VideoModule.kt), which never reaches STATE_ENDED — so `playToEnd`
+  //   never fires there while looping. The reliable signal on Android is
+  //   the timeUpdate wrap: currentTime jumps back to ~0 when the loop
+  //   restarts. Both are listened to (deduped below); the wrap is the one
+  //   that actually fires on Abdullah's Xiaomi.
+  // The listeners never re-render: useEventListener only calls the
+  // callback. Guards live in refs so the once-registered listeners always
+  // see the current values.
+  const endGuardRef = useRef({ active: false, screenFocused: false, userPaused: false, held: false });
+  const onEndedRef = useRef<Props['onEnded']>(undefined);
+  const prevTimeRef = useRef(0);
+  const lastEndRef = useRef(0);
+  useEffect(() => {
+    endGuardRef.current = { active, screenFocused, userPaused, held: heldVideoId === video.id };
+    onEndedRef.current = onEnded;
+  });
+  // Restart time tracking whenever this post mounts or becomes
+  // (in)active: pausing/rewinding sets currentTime back to 0, and the
+  // first tick after a rewind looks exactly like a loop wrap — without
+  // this reset the post would auto-advance the moment it is swiped back
+  // to. (Effects flush before any native event is processed, so the reset
+  // always lands before the next tick.)
+  useEffect(() => {
+    prevTimeRef.current = 0;
+  }, [mounted, active]);
+  const handleVideoEnd = useCallback(() => {
+    const now = Date.now();
+    // One advance per ending: playToEnd and the wrap fire for the same
+    // loop, and a 0.25 s tick can report the wrap twice.
+    if (now - lastEndRef.current < 1500) return;
+    const g = endGuardRef.current;
+    if (!g.active || !g.screenFocused || g.userPaused || g.held) return;
+    lastEndRef.current = now;
+    onEndedRef.current?.(video.id);
+  }, [video.id]);
+  useEventListener(player, 'playToEnd', handleVideoEnd);
+  const handleTimeUpdate = useCallback(
+    ({ currentTime }: { currentTime: number }) => {
+      const prev = prevTimeRef.current;
+      prevTimeRef.current = currentTime;
+      // Time only ever jumps backwards at a loop wrap (there is no seek
+      // UI): the previous tick was near the end, this one is near 0.
+      if (prev > 0.5 && currentTime < prev - 0.5) handleVideoEnd();
+    },
+    [handleVideoEnd],
+  );
+  useEventListener(player, 'timeUpdate', handleTimeUpdate);
   const [tipDismissed, setTipDismissed] = useState(false);
   const [tipActive, setTipActive] = useState(false);
   // First-time tip: when the active video first becomes eligible, latch the
@@ -286,13 +349,17 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
 
       <LinearGradient colors={['transparent', 'rgba(0,0,0,0.75)']} style={styles.bottomShade} pointerEvents="none" />
 
-      {/* Right action rail */}
-      <View style={[styles.rail, dense && { gap: 6, bottom: 16 }]}>
+      {/* Right action rail — sizes matched to the TikTok reference
+          (2026-12-05, 720×1600 screenshot at ~2.0 density): heart ~32 dp,
+          comment ~30, share ~29, bookmark ~27, avatar ~45, counts ~14.
+          Vybe keeps its frosted circles (design identity) but enlarged to
+          the same visual weight. */}
+      <View style={[styles.rail, dense && { gap: 10, bottom: 16 }]}>
         <Pressable onPress={openProfile} style={{ marginBottom: dense ? 6 : 10 }}>
-          <Avatar uri={video.avatar_url} size={dense ? 38 : 46} ring />
+          <Avatar uri={video.avatar_url} size={dense ? 46 : 54} ring />
           {!isMe && !video.following_author && (
             <Pressable onPress={follow} style={styles.followBadge} hitSlop={8}>
-              <Ionicons name="add" size={14} color={colors.limeText} />
+              <Ionicons name="add" size={16} color={colors.limeText} />
             </Pressable>
           )}
         </Pressable>
@@ -324,7 +391,13 @@ function VideoPostImpl({ video, height, active, mounted, screenFocused, meId, on
         onToggle={() => setGestureShareEnabled(!gestureEnabled)}
       />
       {devMode ? <CameraDebugBadge active={active && screenFocused} /> : null}
-      {heldVideoId === video.id ? <GrabOrb videoHeight={height} thumbnailUri={video.thumbnail_url} /> : null}
+      {heldVideoId === video.id ? (
+        <>
+          <GrabVignette />
+          <GrabRipple />
+          <GrabOrb videoHeight={height} thumbnailUri={video.thumbnail_url} />
+        </>
+      ) : null}
       {active && screenFocused ? <GrabProgressRing progressSV={grabProgressSV} /> : null}
       {tipActive && active && screenFocused ? (
         <Pressable
@@ -455,11 +528,11 @@ function VideoProgressBar({ player, duration }: { player: VideoPlayer; duration:
 
 function RailButton({ icon, label, onPress, onLongPress, tint, dense }: { icon: IconName; label: string; onPress: () => void; onLongPress?: () => void; tint?: string; dense?: boolean }) {
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.railButton, dense && { gap: 2 }, { transform: [{ scale: pressed ? 0.9 : 1 }] }]} hitSlop={6}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.railButton, dense && { gap: 3 }, { transform: [{ scale: pressed ? 0.9 : 1 }] }]} hitSlop={6}>
       <View style={[styles.railIcon, dense && styles.railIconDense]}>
-        <Ionicons name={icon} size={dense ? 21 : 26} color={tint ?? colors.text} />
+        <Ionicons name={icon} size={dense ? 26 : 32} color={tint ?? colors.text} />
       </View>
-      <Text style={[styles.railLabel, dense && { fontSize: 11 }]}>{label}</Text>
+      <Text style={[styles.railLabel, dense && { fontSize: 12 }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -512,18 +585,18 @@ const styles = StyleSheet.create({
   posterSpinner: { position: 'absolute', top: '45%', left: 0, right: 0 },
   pauseIcon: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   bottomShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 280 },
-  rail: { position: 'absolute', right: 10, bottom: 28, alignItems: 'center', gap: 14 },
+  rail: { position: 'absolute', right: 12, bottom: 28, alignItems: 'center', gap: 18 },
   railButton: { alignItems: 'center', gap: 4 },
-  railIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
-  railIconDense: { width: 40, height: 40, borderRadius: 20 },
-  railLabel: { color: colors.text, fontSize: 12, fontWeight: '700' },
+  railIcon: { width: 58, height: 58, borderRadius: 29, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
+  railIconDense: { width: 48, height: 48, borderRadius: 24 },
+  railLabel: { color: colors.text, fontSize: 14, fontWeight: '800' },
   followBadge: {
     position: 'absolute',
-    bottom: -8,
+    bottom: -10,
     alignSelf: 'center',
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     backgroundColor: colors.lime,
     alignItems: 'center',
     justifyContent: 'center',

@@ -36,6 +36,15 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
   const done = useRef(false);
   const loadingMore = useRef(false);
   const offline = useOffline();
+  /** FlatList ref for auto-advance (scroll to the next video on end). */
+  const listRef = useRef<FlatList<FeedVideo> | null>(null);
+  /** True while the user's finger (or momentum) is scrolling the list. */
+  const draggingRef = useRef(false);
+  /** Mirror of `index` for the auto-advance callback (avoids stale closures). */
+  const indexRef = useRef(0);
+  useEffect(() => {
+    indexRef.current = index;
+  }, [index]);
 
   const sourceKey = JSON.stringify(source);
 
@@ -145,6 +154,23 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
     setVideos((vs) => vs.map((v) => (v.id === next.id ? next : v)));
   }, []);
 
+  // Auto-advance (2026-12-05): when the active video plays to the end,
+  // scroll to the next one — TikTok-style, instead of looping forever.
+  // Guards: never while the user is dragging (the scroll would fight
+  // their finger — the video just loops once and tries again at the next
+  // wrap), never past the last video (it keeps looping), and never if
+  // the ended video is no longer the one on screen.
+  const advance = useCallback(
+    (endedVideoId: string) => {
+      if (draggingRef.current) return;
+      const current = indexRef.current;
+      if (current >= videos.length - 1) return;
+      if (videos[current]?.id !== endedVideoId) return;
+      listRef.current?.scrollToIndex({ index: current + 1, animated: true });
+    },
+    [videos],
+  );
+
   const screenFocused = focused && appActive && enabled;
 
   return (
@@ -167,6 +193,7 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
         </View>
       ) : (
         <FlatList
+          ref={listRef}
           data={videos}
           keyExtractor={(v) => v.id}
           renderItem={({ item, index: i }) => (
@@ -178,6 +205,7 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
               screenFocused={screenFocused}
               meId={session?.user.id}
               onChange={onChange}
+              onEnded={advance}
             />
           )}
           initialScrollIndex={index}
@@ -194,6 +222,15 @@ export function Feed({ source, startAtId, enabled = true, empty }: Props) {
           removeClippedSubviews
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={{ itemVisiblePercentThreshold: 60 }}
+          onScrollBeginDrag={() => {
+            draggingRef.current = true;
+          }}
+          onScrollEndDrag={() => {
+            draggingRef.current = false;
+          }}
+          onMomentumScrollEnd={() => {
+            draggingRef.current = false;
+          }}
           onEndReached={() => load(false)}
           onEndReachedThreshold={2}
           refreshControl={

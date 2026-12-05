@@ -38,6 +38,23 @@ export default function ChatScreen() {
   const [text, setText] = useState('');
   const loadingOlder = useRef(false);
   const reachedStart = useRef(false);
+  /** Inverted list: offset 0 is the newest message, at the bottom. */
+  const listRef = useRef<FlatList<Message> | null>(null);
+  /** Bumped on every own send (text or video) to scroll to the new message. */
+  const [scrollTick, setScrollTick] = useState(0);
+
+  // After one of my own sends lands, scroll to the newest message at the
+  // bottom (offset 0 in the inverted list). maintainVisibleContentPosition
+  // keeps the visible content put when a message is prepended, so without
+  // this the sent message would sit below the fold. Only my own sends
+  // scroll — incoming messages never move the list, and reading older
+  // messages is never interrupted. The small delay lets the list lay out
+  // the new item first.
+  useEffect(() => {
+    if (scrollTick === 0) return;
+    const t = setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 60);
+    return () => clearTimeout(t);
+  }, [scrollTick]);
 
   const markRead = useCallback(() => {
     markConversationRead(id)
@@ -83,6 +100,7 @@ export default function ChatScreen() {
     setText('');
     const temp: Message = { id: `temp-${Date.now()}`, conversation_id: id, sender_id: me, body, video_id: null, created_at: new Date().toISOString() };
     setMessages((ms) => [temp, ...(ms ?? [])]);
+    setScrollTick((t) => t + 1);
     try {
       const saved = await sendMessage(id, body);
       setMessages((ms) => ms?.map((m) => (m.id === temp.id ? saved : m)) ?? null);
@@ -120,6 +138,7 @@ export default function ChatScreen() {
   const onSent = useCallback((saved: Message) => {
     setMessages((ms) => [saved, ...(ms ?? [])]);
     setJustSentId(saved.id);
+    setScrollTick((t) => t + 1);
   }, []);
   const { phase, release } = useHeldRelease(sendVideo, onSent);
 
@@ -142,6 +161,7 @@ export default function ChatScreen() {
           <ActivityIndicator color={colors.primary} style={{ flex: 1 }} />
         ) : (
           <FlatList
+            ref={listRef}
             data={messages}
             inverted
             keyExtractor={(m) => m.id}
